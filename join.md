@@ -17,6 +17,11 @@ aria_i18n_key: join
       <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Developer%20Relations"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Developer Relations</span></span></a></td>
     </tr>
     <tr>
+      <td class="join-role__title"><em translate="no">Field Engineer</em></td>
+      <td class="join-role__location" data-i18n="content.join.location.fieldEngineer">SF</td>
+      <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Field%20Engineer"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Field Engineer</span></span></a></td>
+    </tr>
+    <tr>
       <td class="join-role__title"><em translate="no">Finance &amp; Operations</em></td>
       <td class="join-role__location" data-i18n="content.join.location.financeOperations">Vienna</td>
       <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Finance%20%26%20Operations"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Finance &amp; Operations</span></span></a></td>
@@ -47,11 +52,6 @@ aria_i18n_key: join
       <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Head%20of%20Product"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Head of Product</span></span></a></td>
     </tr>
     <tr>
-      <td class="join-role__title"><em translate="no">Head of Sales</em></td>
-      <td class="join-role__location" data-i18n="content.join.location.headOfSales">SF</td>
-      <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Head%20of%20Sales"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Head of Sales</span></span></a></td>
-    </tr>
-    <tr>
       <td class="join-role__title"><em translate="no">Member of the Design Staff</em></td>
       <td class="join-role__location" data-i18n="content.join.location.designStaff">Vienna, SF, London</td>
       <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Member%20of%20the%20Design%20Staff"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Member of the Design Staff</span></span></a></td>
@@ -65,11 +65,6 @@ aria_i18n_key: join
       <td class="join-role__title"><em translate="no">MTS, Infrastructure</em></td>
       <td class="join-role__location" data-i18n="content.join.location.technicalStaffInfrastructure">Vienna, SF</td>
       <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20MTS%2C%20Infrastructure"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">MTS, Infrastructure</span></span></a></td>
-    </tr>
-    <tr>
-      <td class="join-role__title"><em translate="no">Sales Engineer</em></td>
-      <td class="join-role__location" data-i18n="content.join.location.salesEngineer">SF</td>
-      <td class="join-role__action"><a class="join-role__apply" href="mailto:join@earendil.com?subject=Application%20to%20Sales%20Engineer"><span data-i18n="content.join.apply">APPLY</span><span class="visually-hidden">: <span translate="no">Sales Engineer</span></span></a></td>
     </tr>
   </tbody>
 </table>
