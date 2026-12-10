@@ -39,7 +39,7 @@ Radius memberships are built for people who live in Pi day-to-day. Others are bu
 
 You are free to mix subscriptions with PAYG and top up your balance after your membership and free credits are depleted.
 
-We know that many users get great mileage out of the generous subscriptions offered by the labs themselves and other providers. We work hard to ensure that those subscriptions work well within Pi. Just yesterday we shipped an integration to allow the use of Google AI Ultra subscription usage within Pi. Radius was built to offer a different kind of subscription, one that offers maximum choice across the frontier and open source stack, but that still delivers material effective savings.
+We know that many users get great mileage out of the generous subscriptions offered by the labs themselves and other providers. We work hard to ensure that those subscriptions work well within Pi. Just yesterday we shipped an integration to allow the use of Google AI Ultra subscription usage within Pi. Radius memberships were built to offer a different kind of subscription, one that offers maximum choice across the frontier and open source stack, but that still delivers material effective savings.
 
 ## Organizations
 
