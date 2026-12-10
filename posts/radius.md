@@ -3,13 +3,13 @@ title: Radius
 description: Today Earendil is excited to move Radius out of alpha and launch Radius memberships.
 template: updates
 aria_label: Earendil posts
-from: Colin Daymond Hanna <colin@earendil.com>
+from: Earendil <rfc@earendil.com>
 to: You
 date: Thu, 10 Dec 2026 12:00:00 -0500
 subject: Radius
 ---
 
-Today Earendil is excited to move Radius out of alpha and launch Radius memberships.
+Today Earendil is excited to move [Radius](https://radius.earendil.com) out of alpha and launch Radius [memberships](https://radius.earendil.com/pricing).
 
 Radius extends Pi, beginning with inference. Today, Pi users can become Radius members for between $15 and $195 per month, getting access to a curated set of frontier and open-source language, image and decision models within Pi. Radius members get $1 of free usage for every $5 they spend.
 
@@ -33,13 +33,13 @@ We have been testing Radius Inference in alpha for the past few months, and toda
 
 ## Paying for Radius
 
-Up until now users have paid for Radius by topping up balances Pay-As-You-Go (PAYG). Today, we are launching Radius memberships that come with $1 of free usage for every $5 you spend. Radius memberships range from $15 to $195 per month. For example, $15 memberships come with $3 of free usage each month, for a total of $18 in usage each month. The free usage terms and amounts are subject to change.
+Up until now users have paid for Radius by topping up balances Pay-As-You-Go (PAYG). Today, we are launching Radius memberships that come with $1 of free usage for every $5 you spend. Radius memberships range from $15 to $195 per month. For example, $15 memberships come with $3 of free usage each month, for a total of $18. The free usage terms and amounts are subject to change.
 
 Radius memberships are built for people who live in Pi day-to-day. Others are building agentic experiences with Pi and Pi Durable. For these use cases, PAYG may be the better fit. Radius provides service accounts and API keys to improve this experience. PAYG members also benefit from free usage. PAYG members will get $100 of free usage for every $1,000 spent on Radius via PAYG.
 
 You are free to mix subscriptions with PAYG and top up your balance after your membership and free credits are depleted.
 
-We know that many users get great mileage out of the generous subscriptions offered by the labs themselves and other providers. We work hard to ensure that those subscriptions work well within Pi. Radius was built to offer a different kind of subscription, one that offers maximum choice across the frontier and open source stack, but that still delivers material effective savings.
+We know that many users get great mileage out of the generous subscriptions offered by the labs themselves and other providers. We work hard to ensure that those subscriptions work well within Pi. Just yesterday we shipped an integration to allow the use of Google AI Ultra subscription usage within Pi. Radius was built to offer a different kind of subscription, one that offers maximum choice across the frontier and open source stack, but that still delivers material effective savings.
 
 ## Organizations
 
@@ -58,5 +58,7 @@ Triagent is an internal agent Earendil built on Pi Durable to help triage Pi's G
 ## Final Thoughts
 
 We’re just getting started with Radius, and inference is only the first layer. We are hard at work building more ways for Radius to extend Pi. Next on the roadmap is infrastructure to help make Pi more durable, remote, and multiplayer. Stay tuned.
+
+Join Radius [here](https://radius.earendil.com/pricing).
 
 For more on Radius, visit [radius.earendil.com](http://radius.earendil.com) and Radius documentation at [docs.earendil.com/radius](http://docs.earendil.com/radius)
