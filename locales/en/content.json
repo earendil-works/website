@@ -371,5 +371,97 @@
   "values.responsibility.3": {
     "message": "We look to recognize the contributions of others before those of ourselves",
     "context": "Values bullet"
+  },
+  "page.vendor.title": {
+    "message": "Vendor information",
+    "context": "Page title for the vendor information page shown in the browser tab and as the visually-hidden heading"
+  },
+  "vendor.intro": {
+    "message": "Setting up Earendil as a vendor? Everything your finance team usually asks for is on this page. You do not need to email us.",
+    "context": "Intro paragraph of the vendor information page, addressed to customers' finance teams"
+  },
+  "vendor.entity.heading": {
+    "message": "Legal entity",
+    "context": "Heading above the company facts on the vendor page"
+  },
+  "vendor.entity.name": {
+    "message": "Legal name",
+    "context": "Label for the company's legal name"
+  },
+  "vendor.entity.type": {
+    "message": "Entity type",
+    "context": "Label for the legal form of the company (e.g. corporation)"
+  },
+  "vendor.entity.country": {
+    "message": "Country of organization",
+    "context": "Label for the country where the company is incorporated"
+  },
+  "vendor.entity.address": {
+    "message": "Registered address",
+    "context": "Label for the company's registered address"
+  },
+  "vendor.entity.contact": {
+    "message": "Contact for vendor questions",
+    "context": "Label for the email address customers use for vendor and finance questions"
+  },
+  "vendor.w9.heading": {
+    "message": "IRS Form W-9",
+    "context": "Heading of the W-9 section; W-9 is a US tax form name, keep it as is"
+  },
+  "vendor.w9.intro": {
+    "message": "Enter your work email address and we will email you our signed, current W-9 right away. We keep a record of each request.",
+    "context": "Explains that the W-9 tax form is emailed automatically and requests are logged"
+  },
+  "vendor.form.emailPlaceholder": {
+    "message": "you@company.com",
+    "context": "Placeholder for the work email input"
+  },
+  "vendor.form.emailLabel": {
+    "message": "Work email address",
+    "context": "Aria-label for the work email input"
+  },
+  "vendor.form.companyPlaceholder": {
+    "message": "Your company",
+    "context": "Placeholder for the optional company name input"
+  },
+  "vendor.form.companyLabel": {
+    "message": "Your company",
+    "context": "Aria-label for the company name input"
+  },
+  "vendor.form.submit": {
+    "message": "Email me the W-9",
+    "context": "Submit button that emails the W-9 tax form"
+  },
+  "vendor.form.invalidEmail": {
+    "message": "Please enter a valid email address.",
+    "context": "Error when the email address is invalid"
+  },
+  "vendor.form.sending": {
+    "message": "Sending…",
+    "context": "Shown while the request is in flight"
+  },
+  "vendor.form.success": {
+    "message": "Sent. Check your inbox for an email from vendor@earendil.com.",
+    "context": "Success message after the W-9 was emailed"
+  },
+  "vendor.form.rateLimited": {
+    "message": "Too many requests. Please try again later or write to vendor@earendil.com.",
+    "context": "Error when too many requests were made"
+  },
+  "vendor.form.error": {
+    "message": "Something went wrong. Please write to vendor@earendil.com.",
+    "context": "Generic error when the request fails"
+  },
+  "vendor.other.heading": {
+    "message": "Other documents",
+    "context": "Heading for the section about other documents"
+  },
+  "vendor.other.body": {
+    "message": "For a W-8BEN-E, a certificate of insurance, security questionnaires or anything else, write to vendor@earendil.com.",
+    "context": "Explains how to request other documents; W-8BEN-E is a US tax form name, keep it as is"
+  },
+  "vendor.bank": {
+    "message": "We never send bank details through this page. To set up or change payment details, write to vendor@earendil.com and we will confirm them with you directly. If you receive an unexpected request to change our bank details, please verify it with us before paying.",
+    "context": "Fraud warning about bank details"
   }
 }

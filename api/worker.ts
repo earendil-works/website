@@ -1,6 +1,8 @@
-// Cloudflare Worker for /api/subscribe
+// Cloudflare Worker for /api/subscribe and /api/vendor/request
 
-export interface Env {
+import { handleVendorRequest, type VendorEnv } from "./vendor";
+
+export interface Env extends VendorEnv {
   RESEND_API_KEY: string;
   RESEND_AUDIENCE_ID: string;
   RESEND_SEGMENT_ID: string;
@@ -71,7 +73,7 @@ function json(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const requestOrigin = request.headers.get("Origin") || "";
 
@@ -96,6 +98,11 @@ export default {
     // Health check
     if (url.pathname === "/health" || url.pathname === "/api/health") {
       return json({ ok: true }, 200, origin);
+    }
+
+    // Vendor documents (earendil.com/vendor)
+    if (url.pathname === "/api/vendor/request") {
+      return handleVendorRequest(request, env, ctx, (data, status) => json(data, status, origin));
     }
 
     // Only POST /api/subscribe

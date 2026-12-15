@@ -134,5 +134,9 @@
   "aria.posts": {
     "message": "Earendil posts",
     "context": "Aria-label for posts listing and post detail pages"
+  },
+  "aria.vendor": {
+    "message": "Vendor information for Earendil",
+    "context": "Aria-label for the vendor information page"
   }
 }

@@ -8,3 +8,21 @@ compatibility_date = "2024-01-01"
 
 [vars]
 ALLOWED_ORIGIN = "https://earendil.com"
+VENDOR_FROM = "Earendil <vendor@earendil.com>"
+VENDOR_REPLY_TO = "vendor@earendil.com"
+VENDOR_NOTIFY = "jakob@earendil.com,pixi@earendil.com"
+
+# Vendor documents for earendil.com/vendor (see README).
+# TODO before merge: create both and fill in the database id:
+#   npx wrangler r2 bucket create earendil-vendor-docs
+#   npx wrangler d1 create earendil-vendor
+#   npx wrangler d1 migrations apply earendil-vendor --remote
+[[r2_buckets]]
+binding = "VENDOR_DOCS"
+bucket_name = "earendil-vendor-docs"
+
+[[d1_databases]]
+binding = "VENDOR_DB"
+database_name = "earendil-vendor"
+database_id = "TODO"
+migrations_dir = "migrations"
