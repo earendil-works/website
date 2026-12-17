@@ -11,7 +11,6 @@ aria_i18n_key: vendor
 <!--
   Self-serve page for customers' finance teams who are setting Earendil up as a vendor.
   Entity facts below must match the signed documents stored for the API (api/vendor.ts).
-  TODO before merge (Jakob): fill in the legal name, address and tax classification.
 -->
 
 <p data-i18n="content.vendor.intro">Setting up Earendil as a vendor? Everything your finance team usually asks for is on this page. You do not need to email us.</p>
@@ -20,13 +19,13 @@ aria_i18n_key: vendor
 
 <dl class="vendor-facts">
   <dt data-i18n="content.vendor.entity.name">Legal name</dt>
-  <dd translate="no">Earendil Works [legal name to confirm]</dd>
+  <dd translate="no">Earendil Works Co</dd>
   <dt data-i18n="content.vendor.entity.type">Entity type</dt>
-  <dd translate="no">[to confirm]</dd>
+  <dd translate="no">C corporation</dd>
   <dt data-i18n="content.vendor.entity.country">Country of organization</dt>
-  <dd translate="no">United States</dd>
+  <dd translate="no">United States (Delaware)</dd>
   <dt data-i18n="content.vendor.entity.address">Registered address</dt>
-  <dd translate="no">[to confirm]</dd>
+  <dd translate="no">251 Little Falls Drive<br />Wilmington, DE 19808<br />United States</dd>
   <dt data-i18n="content.vendor.entity.contact">Contact for vendor questions</dt>
   <dd><a href="mailto:vendor@earendil.com" translate="no">vendor@earendil.com</a></dd>
 </dl>

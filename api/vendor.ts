@@ -33,12 +33,12 @@ interface VendorEntity {
 }
 
 // The entities and documents we hand out. Replace a document by uploading a new PDF under the same key.
-// TODO before merge: confirm the legal name (must match the signed W-9).
+// The legal name must match the signed W-9.
 export const ENTITIES: Record<string, VendorEntity> = {
   "earendil-works": {
-    legalName: "Earendil Works",
+    legalName: "Earendil Works Co",
     documents: {
-      w9: { key: "earendil-works/w9.pdf", filename: "Earendil-Works-W-9.pdf", title: "IRS Form W-9" },
+      w9: { key: "earendil-works/w9.pdf", filename: "Earendil-Works-Co-W-9.pdf", title: "IRS Form W-9" },
     },
   },
   // Later, for example:
