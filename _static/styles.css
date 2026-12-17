@@ -2251,3 +2251,62 @@ body:not(.theme-night) .page--values .disclosure-summary::after {
   }
 
 }
+
+/* Vendor information page (/vendor) */
+.vendor-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4em 1.5em;
+  margin: 1em 0 2em;
+}
+
+.vendor-facts dt {
+  opacity: 0.6;
+}
+
+.vendor-facts dd {
+  margin: 0;
+}
+
+@media (max-width: 600px) {
+  .vendor-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .vendor-facts dd {
+    margin-bottom: 0.6em;
+  }
+}
+
+.vendor-form .updates-form-area {
+  min-height: 0;
+  margin: 12px 0;
+}
+
+.vendor-form .updates-input {
+  min-width: 260px;
+  border-bottom: 1px solid currentColor;
+}
+
+.vendor-submit {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  padding: 0.3em 0.9em;
+  cursor: pointer;
+}
+
+.vendor-submit:hover,
+.vendor-submit:focus-visible {
+  text-decoration: underline;
+}
+
+.vendor-submit:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.vendor-message {
+  min-height: 1.6em;
+}
