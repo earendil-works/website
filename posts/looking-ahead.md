@@ -3,7 +3,7 @@ title: Looking Ahead
 description: Today Earendil released Pi Roam in public alpha. A look back at the year behind us, and at what we want to achieve in the year ahead.
 template: updates
 aria_label: Earendil posts
-from: Earendil <rfc@earendil.com>
+from: Colin Daymond Hanna <rfc@earendil.com>
 to: You
 date: Mon, 21 Dec 2026 12:00:00 -0500
 subject: Looking Ahead
