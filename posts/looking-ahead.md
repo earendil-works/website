@@ -5,7 +5,7 @@ template: updates
 aria_label: Earendil posts
 from: Colin Daymond Hanna <rfc@earendil.com>
 to: You
-date: Mon, 21 Dec 2026 12:00:00 -0500
+date: Mon, 21 Dec 2026 12:00:01 -0500
 subject: Looking Ahead
 ---
 
