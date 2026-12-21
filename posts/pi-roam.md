@@ -15,6 +15,24 @@ Think of Pi Roam as a small operating system for agents.  You run it on a machin
 
 Out of the box it's a coding agent but everything in it is built on plugins, including the coding agent app itself.  The agent can write those plugins and there are no limits to that experience.  A plugin can be anything: an issue tracker, a calendar, a reading list, a plant tracker, or really anything else.
 
+<figure class="post-figure">
+  <picture>
+    <source
+      type="image/avif"
+      srcset="/static/posts/pi-roam/pi-roam-demo.avif 800w, /static/posts/pi-roam/pi-roam-demo@2x.avif 1600w"
+      sizes="(max-width: 520px) calc(100vw - 56px), (max-width: 800px) calc(100vw - 80px), 760px">
+    <img
+      src="/static/posts/pi-roam/pi-roam-demo.webp"
+      srcset="/static/posts/pi-roam/pi-roam-demo.webp 800w, /static/posts/pi-roam/pi-roam-demo@2x.webp 1600w"
+      sizes="(max-width: 520px) calc(100vw - 56px), (max-width: 800px) calc(100vw - 80px), 760px"
+      width="1600"
+      height="1047"
+      alt="The Pi Roam desktop app with a session open: the chat in the middle, where the agent resizes a Pi logo tile to 4 × 4 cm, and a 3D model of the tile beside it with sliders for its size, height and backing plate."
+      decoding="async">
+  </picture>
+  <figcaption>A 3D printing plugin the agent built in Roam.</figcaption>
+</figure>
+
 ## The Pi Family
 
 You probably are familiar with the Pi CLI already.  It's known and loved for being minimal and token efficient and that you can make it your own.  Roam builds on those ideas but applies them to an experience for multiple participants and on the web.
