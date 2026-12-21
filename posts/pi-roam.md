@@ -63,4 +63,4 @@ Roam is an alpha and we know things are missing.  We have a whole list of things
 
 ## Built With You
 
-Most importantly, Pi Roam was built to be shaped by you. We don't know all the ways you are going to use it, but are excited to see them and will work hard to help make them work better for you. Drop us a line at feedback@earendil.com, or find us on Discord, X, or at a random coffee house in Vienna.
+Most importantly, Pi Roam was built to be shaped by you. We don't know all the ways you are going to use it, but are excited to see them and will work hard to help make them work better for you. Drop us a line at [feedback@earendil.com](mailto:feedback@earendil.com), or find us on Discord, X, or at a random coffee house in Vienna.
