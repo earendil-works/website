@@ -25,12 +25,13 @@ In service of the purpose above, Earendil is proud to make several announcements
 
 \*
 
+- Adobe: <https://github.com/adobe/second-o-pi-nion>
 - Cloudflare, Pi harness in the Agents SDK: <https://developers.cloudflare.com/changelog/2026-10-02-pi-harness/>
 - DeepSeek, the deepseek harness adapter runs on pi-ai: <https://github.com/deepseek-ai/deepseek-harness>
 - GitHub Next, Ace runs on pi-durable: <https://github.com/githubnext/ace>
 - Hugging Face, hf-agents launches Pi: <https://github.com/huggingface/hf-agents>
-- Salesforce: <https://github.com/salesforce/sf-pi>
 - NVIDIA: <https://github.com/NVlabs/SoL-Pi>
-- Adobe: <https://github.com/adobe/second-o-pi-nion>
+- OpenRouter, OpenRouter helps power inference for Radius inference: <https://radius.earendil.com>
+- Salesforce: <https://github.com/salesforce/sf-pi>
 
 </div>
