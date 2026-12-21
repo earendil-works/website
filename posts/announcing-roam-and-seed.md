@@ -24,10 +24,8 @@ In service of the purpose above, Earendil is proud to make several announcements
 \*
 
 - Cloudflare, Pi harness in the Agents SDK: <https://developers.cloudflare.com/changelog/2026-10-02-pi-harness/>
-- Vercel, AI SDK Pi harness: <https://github.com/vercel/ai/blob/main/content/providers/02-ai-sdk-harnesses/03-pi.mdx>
 - DeepSeek, the deepseek harness adapter runs on pi-ai: <https://github.com/deepseek-ai/deepseek-harness>
 - GitHub Next, Ace runs on pi-durable: <https://github.com/githubnext/ace>
-- UiPath, its coder tool: <https://www.npmjs.com/package/@uipath/coder-tool>
 - Hugging Face, hf-agents launches Pi: <https://github.com/huggingface/hf-agents>
 - Salesforce: <https://github.com/salesforce/sf-pi>
 - NVIDIA: <https://github.com/NVlabs/SoL-Pi>
