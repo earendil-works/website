@@ -21,12 +21,17 @@ In service of the purpose above, Earendil is proud to make several announcements
 
 - Earendil has completed a Series Seed financing round of $25M. The round was led by USV (Fred Wilson), Accel (Daniel Levine) and Balderton (Daniel Waterhouse). We are also grateful for our angels including Cal Henderson, David Cramer, Fernando Terrés, Gustav Söderström, Ivan Zhang, Jan Oberhauser, Karri Saarinen, Peter Steinberger, Tobi Lütke, and Vlad Yatsenko among others.
 
+<div class="post-footnotes" markdown="1">
+
 \*
 
+- Adobe: <https://github.com/adobe/second-o-pi-nion>
 - Cloudflare, Pi harness in the Agents SDK: <https://developers.cloudflare.com/changelog/2026-10-02-pi-harness/>
 - DeepSeek, the deepseek harness adapter runs on pi-ai: <https://github.com/deepseek-ai/deepseek-harness>
 - GitHub Next, Ace runs on pi-durable: <https://github.com/githubnext/ace>
 - Hugging Face, hf-agents launches Pi: <https://github.com/huggingface/hf-agents>
-- Salesforce: <https://github.com/salesforce/sf-pi>
 - NVIDIA: <https://github.com/NVlabs/SoL-Pi>
-- Adobe: <https://github.com/adobe/second-o-pi-nion>
+- OpenRouter, OpenRouter helps power inference for Radius inference: <https://radius.earendil.com>
+- Salesforce: <https://github.com/salesforce/sf-pi>
+
+</div>

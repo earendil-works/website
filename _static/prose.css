@@ -71,6 +71,11 @@
   display: none;
 }
 
+/* Hand-written footnote blocks, set 2px smaller than the body text. */
+.prose .post-footnotes {
+  font-size: calc(1em - 2px);
+}
+
 .prose strong {
   color: var(--prose-bold);
   font-weight: 600;
