@@ -15,7 +15,7 @@ Earendil are the makers of [Pi](https://pi.dev), the popular open-source agent h
 
 In service of the purpose above, Earendil is proud to make several announcements today:
 
-- Earendil is releasing Pi Roam in public alpha. Pi Roam lets you craft anything, with anyone, anywhere. Pi Roam is a first-of-its-kind agentic operating system for building, sharing and running agentic applications. Pi Roam is fully open-source, supports both individual and multiplayer use, runs on hardware controlled by end users, and is accessible via the internet. Pi Roam is built on [Pi Durable](/posts/pi-durable/), Earendil’s open-source harness for durable AI agents, released in October. Pi Roam remains under active development and we look forward to improving it with feedback from our early users.
+- Earendil is releasing [Pi Roam](https://pi.dev/roam) in public alpha. Pi Roam lets you craft anything, with anyone, anywhere. Pi Roam is a first-of-its-kind agentic operating system for building, sharing and running agentic applications. Pi Roam is fully open-source, supports both individual and multiplayer use, runs on hardware controlled by end users, and is accessible via the internet. Pi Roam is built on [Pi Durable](/posts/pi-durable/), Earendil’s open-source harness for durable AI agents, released in October. Pi Roam remains under active development and we look forward to improving it with feedback from our early users.
 
 - Pi Roam can optionally be paired with [Radius](https://radius.earendil.com), a service crafted by Earendil that extends Pi and will provide Roaming, Inference, and eventually Storage and Compute. Pi Roam users can reach and share their Pi from anywhere with Radius Roaming. Radius Roaming is free for all users during public alpha.
 
