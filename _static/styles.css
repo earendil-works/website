@@ -40,11 +40,11 @@
   --leading-body: 1.6;
   --leading-tight: 1.15;
 
-  /* The shader's home camera puts the horizon 39.4309% of the canvas height
-     above its bottom edge. JavaScript replaces this fallback with the exact
-     rendered pixel position and keeps it in sync while the camera moves. */
-  --scene-horizon-from-bottom: 39.4309vh;
-  --hero-horizon-gap: 2.5rem;
+  /* The hero text sits above a line 39.4309% of the canvas height from its
+     bottom edge. JavaScript replaces this fallback with the exact pixel
+     position. */
+  --hero-anchor-from-bottom: 39.4309vh;
+  --hero-anchor-gap: 2.5rem;
 
   --theme-transition-duration: 900ms;
   /* Exactly matches the shader's smoothstep easing. */
@@ -85,7 +85,7 @@
 
 @supports (height: 100dvh) {
   :root {
-    --scene-horizon-from-bottom: 39.4309dvh;
+    --hero-anchor-from-bottom: 39.4309dvh;
   }
 }
 
@@ -497,9 +497,9 @@ body:not(.theme-night):has(.content-page) .top-nav.has-overlap-backdrop .nav-lin
 .home-hero-text {
   position: absolute;
   inset-inline: var(--frame-inline);
-  /* Anchor the text's lower edge above the WebGL horizon. As translations or
+  /* Anchor the text's lower edge above a fixed line. As translations or
      type sizes change, the text grows upward without changing this distance. */
-  bottom: calc(var(--scene-horizon-from-bottom) + var(--hero-horizon-gap));
+  bottom: calc(var(--hero-anchor-from-bottom) + var(--hero-anchor-gap));
   margin: 0;
   font-family: var(--serif-font);
   font-size: var(--text-hero);
@@ -793,6 +793,37 @@ body:not(.theme-night) .nav-link::after {
 .theme-night .nav-link:hover,
 .theme-night .menu-trigger-toggle:hover {
   cursor: pointer;
+}
+
+/* Where the menu sits directly on the water, a soft halo in the opposite tone
+   keeps it readable over passing waves. */
+.top-nav {
+  --menu-halo: rgba(226, 226, 220, 0.9);
+}
+
+.theme-night .top-nav {
+  --menu-halo: rgba(12, 12, 14, 0.9);
+}
+
+body:not(:has(.content-page)) .top-nav :is(.nav-link, .menu-label, #theme-toggle) {
+  text-shadow: 0 0 2px var(--menu-halo), 0 0 6px var(--menu-halo), 0 0 14px var(--menu-halo), 0 0 24px var(--menu-halo);
+  transition-property: color, text-shadow;
+}
+
+body:not(:has(.content-page)) .top-nav .theme-icon svg {
+  filter: drop-shadow(0 0 2px var(--menu-halo)) drop-shadow(0 0 5px var(--menu-halo)) drop-shadow(0 0 10px var(--menu-halo));
+  transition: filter 0.52s ease;
+}
+
+/* The open mobile menu covers the water with its own surface. */
+@media (max-width: 800px) {
+  body:not(:has(.content-page)) .top-nav:is(.is-open, .is-closing) :is(.nav-link, .menu-label, #theme-toggle) {
+    text-shadow: none;
+  }
+
+  body:not(:has(.content-page)) .top-nav:is(.is-open, .is-closing) .theme-icon svg {
+    filter: none;
+  }
 }
 
 /* Footer */
@@ -1396,7 +1427,7 @@ body:not(.theme-night) .posts-list .post-name::after {
   position: fixed;
   top: 70%;
   left: 50%;
-  transform: translate(-50%, -50%) translateY(20px);
+  transform: translate(-50%, -50%);
   text-align: center;
   font-family: var(--mono-font);
   font-size: var(--text-body);
@@ -1406,13 +1437,11 @@ body:not(.theme-night) .posts-list .post-name::after {
   letter-spacing: 0.02em;
   z-index: 100;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 1s ease 2s, transform 1s ease 2s;
 }
 
-.page[data-page-type="404"] .error-text {
-  opacity: 1;
-  transform: translate(-50%, -50%);
+body:not(.theme-night) .error-text {
+  color: var(--color-text-day);
+  text-shadow: none;
 }
 
 /* ==========================================================================
@@ -1989,7 +2018,7 @@ body:not(.theme-night) .page--values .disclosure-summary::after {
 @media (max-width: 800px) {
   :root {
     --text-hero: var(--font-size-xl);
-    --hero-horizon-gap: 2rem;
+    --hero-anchor-gap: 2rem;
     --frame-inline: 40px;
     --frame-block: 40px;
     --frame-chrome-fade: 64px;
@@ -2226,7 +2255,7 @@ body:not(.theme-night) .page--values .disclosure-summary::after {
   :root {
     --frame-inline: 28px;
     --frame-block: 28px;
-    --hero-horizon-gap: 1.5rem;
+    --hero-anchor-gap: 1.5rem;
   }
 
   .content-page::before {
