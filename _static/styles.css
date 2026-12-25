@@ -796,7 +796,8 @@ body:not(.theme-night) .nav-link::after {
 }
 
 /* Where the menu sits directly on the water, a soft halo in the opposite tone
-   keeps it readable over passing waves. */
+   keeps it readable over passing waves: a wide glow behind the whole menu, which
+   grows as it opens, and a tight one around the letters. */
 .top-nav {
   --menu-halo: rgba(226, 226, 220, 0.9);
 }
@@ -808,6 +809,19 @@ body:not(.theme-night) .nav-link::after {
 body:not(:has(.content-page)) .top-nav :is(.nav-link, .menu-label, #theme-toggle) {
   text-shadow: 0 0 2px var(--menu-halo), 0 0 6px var(--menu-halo), 0 0 14px var(--menu-halo), 0 0 24px var(--menu-halo);
   transition-property: color, text-shadow;
+}
+
+body:not(:has(.content-page)) .top-nav::before {
+  content: "";
+  position: absolute;
+  inset: -28px -44px;
+  z-index: -1;
+  border-radius: 40px;
+  background: var(--menu-halo);
+  filter: blur(26px);
+  opacity: 0.7;
+  pointer-events: none;
+  transition: background-color 0.52s ease;
 }
 
 body:not(:has(.content-page)) .top-nav .theme-icon svg {
@@ -823,6 +837,10 @@ body:not(:has(.content-page)) .top-nav .theme-icon svg {
 
   body:not(:has(.content-page)) .top-nav:is(.is-open, .is-closing) .theme-icon svg {
     filter: none;
+  }
+
+  body:not(:has(.content-page)) .top-nav:is(.is-open, .is-closing)::before {
+    display: none;
   }
 }
 
