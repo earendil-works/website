@@ -1374,7 +1374,9 @@ window.__earendilInitialized = true;
 const canvas = document.getElementById('canvas');
 const logo = document.getElementById('logo');
 const themeToggle = document.getElementById('theme-toggle');
-const gl = canvas.getContext('webgl2', { antialias: false, depth: false, alpha: false });
+const gl = canvas.getContext('webgl');
+
+const LOGO_SVG_URL = (logo && logo.getAttribute('src')) || '/static/earendil-emblem.svg';
 
 const THEME_STORAGE_KEY = 'earendil-theme-mode';
 const THEME_MODES = ['auto', 'night', 'day'];
@@ -1387,22 +1389,35 @@ function getThemeLabel(mode) {
   return fallbacks[mode] || fallbacks.auto;
 }
 
-// Quality settings for slower computers. The water is drawn below the canvas
-// resolution and upscaled; film grain is always added at full resolution.
+// Quality settings for slower computers
 const QUALITY_LEVELS = ['low', 'medium', 'high'];
 const QUALITY_SETTINGS = {
-  low: { waterScale: 0.4, grid: [192, 144] },
-  medium: { waterScale: 0.55, grid: [256, 192] },
-  high: { waterScale: 0.7, grid: [320, 240] }
+  low: {
+    scale: 0.25,
+    lowDpiScale: 0.425,  // 1.7x for low DPI screens
+    raymarchSteps: 16,
+    waveIterRaymarch: 4,
+    waveIterNormal: 16
+  },
+  medium: {
+    scale: 0.35,
+    lowDpiScale: 0.595,  // 1.7x for low DPI screens
+    raymarchSteps: 20,
+    waveIterRaymarch: 6,
+    waveIterNormal: 16
+  },
+  high: {
+    scale: 0.4,
+    lowDpiScale: 0.68,   // 1.7x for low DPI screens
+    raymarchSteps: 24,
+    waveIterRaymarch: 8,
+    waveIterNormal: 16
+  }
 };
 
-const MAX_PIXEL_RATIO = 2;
-// Low DPI screens need a larger share of their pixels to look sharp.
+// Low DPI threshold and noise scale multiplier
 const LOW_DPI_THRESHOLD = 1.5;
-const LOW_DPI_WATER_SCALE = 1.4;
-// Shortest time between frames in ms. Skips every other frame at 120 Hz, which
-// such slow water does not need, but leaves 60 to 90 Hz displays alone.
-const MIN_FRAME_INTERVAL = 10.5;
+const LOW_DPI_NOISE_SCALE = 1.7;
 
 let currentQuality = 'high';
 
@@ -1419,7 +1434,7 @@ const REDUCED_MOTION_GRAIN_SPEED = 0.75;
 const AMBIENT_MOTION_SPEED_TRANSITION_DURATION = 3.0;
 const CONTENT_PAGE_RENDER_FPS = 15;
 const CONTENT_PAGE_RENDER_INTERVAL = 1000 / CONTENT_PAGE_RENDER_FPS;
-const CONTENT_PAGE_WATER_SCALE = 0.5;
+const CONTENT_PAGE_RESOLUTION_SCALE = 0.5;
 
 function isContentPage() {
   return !!document.querySelector('.content-page');
@@ -1537,84 +1552,158 @@ let nightFadeStart = null;
 let nightFadeFrom = nightBlend;
 let nightFadeTo = nightBlend;
 
+// Camera projection values are shared by the shader, pointer projection, and
+// DOM horizon tracking. Keeping one source of truth prevents the hero from
+// drifting away from the rendered horizon.
+const CAMERA_PROJECTION_DEPTH = 1.5;
+const BASE_CAMERA_TILT = 0.14;
+
+// 404 page camera animation
+const CAMERA_404_DURATION = 3000; // 3 seconds
+const CAMERA_404_Y_OFFSET = 1.0;  // Move camera up
+const CAMERA_404_Z_OFFSET = -8.0; // Move camera back (towards viewer)
+const CAMERA_404_TILT_OFFSET = -0.7; // Tilt camera down (radians)
+let camera404AnimStart = null;
+let camera404AnimFrom = { y: 0, z: 0, tilt: 0 };
+let camera404AnimTo = { y: 0, z: 0, tilt: 0 };
+let cameraYOffset = 0;
+let cameraZOffset = 0;
+let cameraTiltOffset = 0;
+
+function is404Page() {
+  const page = document.querySelector('.page');
+  return page && page.dataset.pageType === '404';
+}
+
+// Initialize target based on initial page state
+if (is404Page()) {
+  camera404AnimTo = { y: CAMERA_404_Y_OFFSET, z: CAMERA_404_Z_OFFSET, tilt: CAMERA_404_TILT_OFFSET };
+}
+
 function easeInOut(t) {
   return t * t * (3.0 - 2.0 * t);
 }
 
-// The hero text is anchored to this line, as a fraction of the canvas height
-// from its bottom edge. It is where the horizon of an earlier scene was.
-const HERO_ANCHOR_FROM_BOTTOM = 0.394309;
+function check404PageState() {
+  const is404Now = is404Page();
+  const targetY = is404Now ? CAMERA_404_Y_OFFSET : 0;
+  const targetZ = is404Now ? CAMERA_404_Z_OFFSET : 0;
+  const targetTilt = is404Now ? CAMERA_404_TILT_OFFSET : 0;
+  
+  // If target changed, start new animation from current position
+  if (camera404AnimTo.y !== targetY || camera404AnimTo.z !== targetZ || camera404AnimTo.tilt !== targetTilt) {
+    camera404AnimFrom = { y: cameraYOffset, z: cameraZOffset, tilt: cameraTiltOffset };
+    camera404AnimTo = { y: targetY, z: targetZ, tilt: targetTilt };
+    camera404AnimStart = null; // Will be set on next render frame
+  }
+}
 
-let lastHeroAnchorFromBottom = null;
-let heroAnchorGeometry = null;
-let observedHeroAnchorHero = null;
+function updateCamera404(time) {
+  // Already at target
+  if (cameraYOffset === camera404AnimTo.y && cameraZOffset === camera404AnimTo.z && cameraTiltOffset === camera404AnimTo.tilt) {
+    return false;
+  }
 
-const heroAnchorResizeObserver = typeof ResizeObserver === 'function'
+  if (camera404AnimStart === null) {
+    camera404AnimStart = time;
+  }
+
+  const elapsed = time - camera404AnimStart;
+  const progress = Math.min(elapsed / CAMERA_404_DURATION, 1);
+  const eased = easeInOut(progress);
+
+  cameraYOffset = camera404AnimFrom.y + (camera404AnimTo.y - camera404AnimFrom.y) * eased;
+  cameraZOffset = camera404AnimFrom.z + (camera404AnimTo.z - camera404AnimFrom.z) * eased;
+  cameraTiltOffset = camera404AnimFrom.tilt + (camera404AnimTo.tilt - camera404AnimFrom.tilt) * eased;
+  
+  // Snap to final values when done
+  if (progress >= 1) {
+    cameraYOffset = camera404AnimTo.y;
+    cameraZOffset = camera404AnimTo.z;
+    cameraTiltOffset = camera404AnimTo.tilt;
+  }
+
+  return true;
+}
+
+let lastSceneHorizonFromBottom = null;
+let sceneHorizonGeometry = null;
+let observedSceneHorizonHero = null;
+
+const sceneHorizonResizeObserver = typeof ResizeObserver === 'function'
   ? new ResizeObserver(function() {
-      syncHeroAnchorPosition(true);
+      syncSceneHorizonPosition(true);
     })
   : null;
 
-if (heroAnchorResizeObserver) {
-  heroAnchorResizeObserver.observe(canvas);
+if (sceneHorizonResizeObserver) {
+  sceneHorizonResizeObserver.observe(canvas);
 }
 
-function measureHeroAnchorGeometry() {
+function measureSceneHorizonGeometry() {
   const hero = document.querySelector('.home-hero');
 
-  if (heroAnchorResizeObserver && hero !== observedHeroAnchorHero) {
-    if (observedHeroAnchorHero) {
-      heroAnchorResizeObserver.unobserve(observedHeroAnchorHero);
+  if (sceneHorizonResizeObserver && hero !== observedSceneHorizonHero) {
+    if (observedSceneHorizonHero) {
+      sceneHorizonResizeObserver.unobserve(observedSceneHorizonHero);
     }
     if (hero) {
-      heroAnchorResizeObserver.observe(hero);
+      sceneHorizonResizeObserver.observe(hero);
     }
-    observedHeroAnchorHero = hero;
+    observedSceneHorizonHero = hero;
   }
 
   if (!hero) {
-    heroAnchorGeometry = null;
+    sceneHorizonGeometry = null;
     return;
   }
 
   const canvasRect = canvas.getBoundingClientRect();
   const heroRect = hero.getBoundingClientRect();
   if (!canvasRect.height || !heroRect.height) {
-    heroAnchorGeometry = null;
+    sceneHorizonGeometry = null;
     return;
   }
 
-  heroAnchorGeometry = {
+  sceneHorizonGeometry = {
     canvasBottom: canvasRect.bottom,
     canvasHeight: canvasRect.height,
     heroBottom: heroRect.bottom
   };
 }
 
-function syncHeroAnchorPosition(refreshGeometry) {
-  if (refreshGeometry || !heroAnchorGeometry) {
-    measureHeroAnchorGeometry();
+function syncSceneHorizonPosition(refreshGeometry) {
+  if (refreshGeometry || !sceneHorizonGeometry) {
+    measureSceneHorizonGeometry();
   }
-  if (!heroAnchorGeometry) return;
+  if (!sceneHorizonGeometry) return;
 
-  const anchorY = heroAnchorGeometry.canvasBottom -
-    heroAnchorGeometry.canvasHeight * HERO_ANCHOR_FROM_BOTTOM;
-  const anchorFromHeroBottom = heroAnchorGeometry.heroBottom - anchorY;
+  // getRay() changes from water to sky when its rotated Y component reaches
+  // zero. Solve that same projection here, then express the horizon relative
+  // to the hero's bottom edge for CSS bottom positioning.
+  const tilt = BASE_CAMERA_TILT + cameraTiltOffset;
+  const horizonFromCanvasBottomRatio =
+    (1 - CAMERA_PROJECTION_DEPTH * Math.tan(tilt)) / 2;
+  const horizonY = sceneHorizonGeometry.canvasBottom -
+    sceneHorizonGeometry.canvasHeight * horizonFromCanvasBottomRatio;
+  const horizonFromHeroBottom = sceneHorizonGeometry.heroBottom - horizonY;
 
-  if (lastHeroAnchorFromBottom === null ||
-      Math.abs(anchorFromHeroBottom - lastHeroAnchorFromBottom) >= 0.1) {
+  if (lastSceneHorizonFromBottom === null ||
+      Math.abs(horizonFromHeroBottom - lastSceneHorizonFromBottom) >= 0.1) {
     document.documentElement.style.setProperty(
-      '--hero-anchor-from-bottom',
-      anchorFromHeroBottom.toFixed(2) + 'px'
+      '--scene-horizon-from-bottom',
+      horizonFromHeroBottom.toFixed(2) + 'px'
     );
-    lastHeroAnchorFromBottom = anchorFromHeroBottom;
+    lastSceneHorizonFromBottom = horizonFromHeroBottom;
   }
 }
 
-// Re-measure after HTMX replaces the page.
+// Re-measure after HTMX replaces the page; if the camera is transitioning
+// back from the 404 scene, render() updates only the projection value per frame.
 document.body.addEventListener('htmx:afterSettle', function() {
+  check404PageState();
   requestAnimationFrame(function() {
-    syncHeroAnchorPosition(true);
+    syncSceneHorizonPosition(true);
   });
 });
 
@@ -1641,11 +1730,497 @@ function updateNightBlend(time) {
   return nightBlend;
 }
 
-const MAX_RIPPLES = 10;
+const vertexShaderSource = `
+  attribute vec2 position;
+  void main() {
+    gl_Position = vec4(position, 0.0, 1.0);
+  }
+`;
 
 const LOGO_FADE_DELAY = 150;
 const LOGO_FADE_DURATION = 900;
 const LOGO_FADE_TARGET = 0.85;
+
+// based on afl_ext's ocean weaves shader (MIT licensed)
+
+// The wave octaves never change, so their directions, frequencies, speeds and
+// weights are baked into unrolled GLSL. The original loop recomputed sin, cos
+// and normalize for every octave of every raymarch step and normal sample.
+const WAVE_OCTAVES = 16;
+const WAVE_DRAG = 0.38;
+const WAVE_SWELL_BIAS = 0.35;
+// Mean of exp(sin(x) - 1) over one period (I0(1) / e). Octaves that are too
+// fine for a pixel fade towards this value so filtering keeps sea level put.
+const WAVE_OCTAVE_MEAN = 0.4657596075936404;
+// An octave fades out while the pixel footprint grows from WAVE_FADE_START to
+// WAVE_FADE_END of its wavelength. Sub-pixel waves otherwise alias into
+// shimmering speckle near the horizon, and skipping them saves most of the
+// work for distant samples.
+const WAVE_FADE_START = 0.2;
+const WAVE_FADE_END = 0.6;
+
+const WAVE_OCTAVE_PARAMS = (function() {
+  const swellLength = Math.hypot(-0.25, 1.0);
+  const swellX = -0.25 / swellLength;
+  const swellY = 1.0 / swellLength;
+  const octaves = [];
+  let iter = 0;
+  let frequency = 1.0;
+  let timeMultiplier = 2.0;
+  let weight = 1.0;
+  for (let i = 0; i < WAVE_OCTAVES; i++) {
+    const s = Math.sin(iter);
+    const c = Math.cos(iter);
+    let dx = s + (swellX - s) * WAVE_SWELL_BIAS;
+    let dy = c + (swellY - c) * WAVE_SWELL_BIAS;
+    const len = Math.hypot(dx, dy);
+    dx /= len;
+    dy /= len;
+    octaves.push({ dx, dy, frequency, timeMultiplier, weight });
+    weight *= 0.8;
+    frequency *= 1.18;
+    timeMultiplier *= 1.07;
+    // The shader used to accumulate this angle in 32-bit floats.
+    iter = Math.fround(iter + Math.fround(1232.399963));
+  }
+  return octaves;
+})();
+
+function glslFloat(value) {
+  const text = String(Number(value.toPrecision(9)));
+  return /[.eE]/.test(text) ? text : text + '.0';
+}
+
+// Emits `float name(vec2 p, float footprint)`, the height of the wave field
+// filtered for a sample covering `footprint` world units. Octaves are nested
+// so a sample stops as soon as the next (finer) octave is fully filtered.
+function buildWaveFunction(name, octaveCount) {
+  const octaves = WAVE_OCTAVE_PARAMS.slice(0, octaveCount);
+  const totalWeight = octaves.reduce((sum, o) => sum + o.weight, 0);
+  let body = '';
+  let indent = '    ';
+  octaves.forEach((o) => {
+    const wavelength = 2 * Math.PI / o.frequency;
+    const limit = WAVE_FADE_END * wavelength;
+    const fadeScale = 1 / ((WAVE_FADE_END - WAVE_FADE_START) * wavelength);
+    const g = glslFloat;
+    body += `${indent}if (footprint < ${g(limit)}) {\n`;
+    indent += '  ';
+    body += `${indent}f = min((${g(limit)} - footprint) * ${g(fadeScale)}, 1.0) * ${g(o.weight)};\n`;
+    body += `${indent}x = dot(p, vec2(${g(o.dx * o.frequency)}, ${g(o.dy * o.frequency)})) + t * ${g(o.timeMultiplier)} + shift;\n`;
+    body += `${indent}e = exp(sin(x) - 1.0);\n`;
+    body += `${indent}sum += (e - ${g(WAVE_OCTAVE_MEAN)}) * f;\n`;
+    body += `${indent}p -= vec2(${g(o.dx * WAVE_DRAG)}, ${g(o.dy * WAVE_DRAG)}) * (e * cos(x) * f);\n`;
+  });
+  for (let i = 0; i < octaves.length; i++) {
+    indent = indent.slice(2);
+    body += `${indent}}\n`;
+  }
+  return `
+  float ${name}(vec2 p, float footprint) {
+    float t = u_waveTime;
+    float shift = length(p) * 0.1;
+    float sum = 0.0;
+    float f, x, e;
+${body}
+    return ${glslFloat(WAVE_OCTAVE_MEAN)} + sum * ${glslFloat(1 / totalWeight)} + swell(p);
+  }
+`;
+}
+
+function buildFragmentShader(quality) {
+  const settings = QUALITY_SETTINGS[quality];
+  return `
+  precision highp float;
+  uniform vec2 iResolution;
+  uniform float iTime;
+  uniform float u_waveTime;
+  uniform float u_grainTime;
+  uniform float u_noiseScale;
+  uniform sampler2D u_logo;
+  uniform vec2 u_logoCenter;
+  uniform vec2 u_logoSize;
+  uniform float u_logoFade;
+  uniform vec4 u_ripples[10]; // (worldX, worldZ, birthTime, amplitude)
+  uniform int u_rippleCount;
+  uniform float u_night;
+  uniform float u_cameraYOffset;
+  uniform float u_cameraZOffset;
+  uniform float u_cameraTiltOffset;
+
+  // afl_ext 2017-2024
+  // MIT License
+  #define PI 3.14159265359
+
+  #define WATER_DEPTH 1.0
+  // Highest and lowest possible surface: waves span [-1, 0], the swell adds
+  // +-0.35 and ripples a little more on top.
+  #define WATER_TOP 0.6
+  #define WATER_BOTTOM -1.4
+  #define MAX_DISTANCE 400.0
+  #define CAMERA_HEIGHT 1.5
+  #define RAYMARCH_STEPS ${settings.raymarchSteps}
+  #define RAYMARCH_REFINE_STEPS 1
+  #define LOGO_INTENSITY 3.5
+  #define NIGHT_EPS 0.001
+  #define NIGHT_HORIZON_GLOW vec3(0.04, 0.044, 0.056)
+  // Stars seen in the water show up as single-pixel glitter, keep it subtle.
+  #define REFLECTED_STARS 0.6
+
+  float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+  }
+
+  vec2 cameraTilt() {
+    float angle = ${BASE_CAMERA_TILT} + u_cameraTiltOffset;
+    return vec2(cos(angle), sin(angle));
+  }
+
+  vec2 dirToScreenUV(vec3 dir) {
+    // Inverse of the camera tilt applied in getRay().
+    vec2 cs = cameraTilt();
+    vec3 unrotated = vec3(dir.x, cs.x * dir.y - cs.y * dir.z, cs.y * dir.y + cs.x * dir.z);
+    if (unrotated.z <= 0.0) return vec2(-1.0);
+    vec2 uv = (unrotated.xy / unrotated.z) * ${CAMERA_PROJECTION_DEPTH};
+    vec2 ndc = uv / vec2(iResolution.x / iResolution.y, 1.0);
+    return ndc * 0.5 + 0.5;
+  }
+
+  float star(vec2 screenUv, vec2 cellId, vec2 grid) {
+    float rnd = hash21(cellId);
+    if (rnd > 0.8) return 0.0;
+    vec2 starPos = vec2(hash21(cellId + 0.1), hash21(cellId + 0.2));
+    vec2 starUv = (cellId + starPos) / grid;
+    vec2 deltaPx = (screenUv - starUv) * iResolution.xy;
+    float sizePx = 0.25 + hash21(cellId + 0.3) * 0.45;
+    float d = length(deltaPx);
+    if (d >= sizePx) return 0.0;
+    float core = smoothstep(sizePx, sizePx * 0.2, d);
+    float flickerPhase = hash21(cellId + 0.4) * 6.28318;
+    float flickerSpeed = 0.2 + hash21(cellId + 0.5) * 0.3;
+    float flickerAmount = mix(0.1, 0.35, hash21(cellId + 0.7));
+    float flicker = mix(1.0 - flickerAmount, 1.0 + flickerAmount, 0.5 + 0.5 * sin(iTime * flickerSpeed + flickerPhase));
+    float lumens = mix(1.0, 12.0, hash21(cellId + 0.6));
+    float brightness = mix(0.6, 1.4, lumens / 12.0);
+    return core * flicker * brightness;
+  }
+
+  float swell(vec2 p) {
+    // Long, slow swell centered around 0 so it lifts and lowers the surface
+    // near the camera.
+    vec2 swellDir = vec2(-0.242535625, 0.9701425);
+    float swellPhase = dot(p, swellDir) * 0.18 - u_waveTime * 0.08;
+    vec2 cameraPos = vec2(u_waveTime * 0.2, 1.0);
+    float swellFade = smoothstep(28.0, 4.0, length(p - cameraPos));
+    return sin(swellPhase) * swellFade * 0.35;
+  }
+
+${buildWaveFunction('wavesMarch', settings.waveIterRaymarch)}
+${buildWaveFunction('wavesDetail', settings.waveIterNormal)}
+
+  float getripples(vec2 position) {
+    float rippleSum = 0.0;
+    for (int i = 0; i < 10; i++) {
+      if (i >= u_rippleCount) break;
+      vec4 ripple = u_ripples[i];
+      vec2 ripplePos = ripple.xy;
+      float birthTime = ripple.z;
+      float amplitude = ripple.w;
+
+      float age = u_waveTime - birthTime;
+      if (age < 0.0 || age > 12.0) continue;
+
+      float dist = length(position - ripplePos);
+      float frequency = 4.0;
+      float speed = 3.2;
+      float decay = 0.45;
+      float spatialDecay = 0.16;
+
+      // Circular wave propagating outward with decay
+      float phase = dist * frequency - age * speed;
+      float envelope = exp(-decay * age) * exp(-dist * spatialDecay);
+      // Smooth start to avoid pop-in
+      float fadeIn = smoothstep(0.0, 0.3, age);
+      rippleSum += amplitude * envelope * fadeIn * sin(phase);
+    }
+    return rippleSum;
+  }
+
+  float marchHeight(vec2 p, float footprint) {
+    return (wavesMarch(p, footprint) + getripples(p)) * WATER_DEPTH - WATER_DEPTH;
+  }
+
+  float detailHeight(vec2 p, float footprint) {
+    return (wavesDetail(p, footprint) + getripples(p)) * WATER_DEPTH;
+  }
+
+  // Marches between the planes bounding the surface. Steps follow the
+  // vertical gap like afl_ext's original, but lengthen as the ray flattens
+  // out: grazing rays otherwise exhaust their steps long before reaching the
+  // surface. Overshooting is fine because the crossing is then refined with
+  // a regula falsi step, which also removes stair-stepping.
+  float raymarchwater(vec3 origin, vec3 ray, float tNear, float tFar, float lodScale) {
+    float stepScale = 1.0 / (0.25 - ray.y);
+    float t = tNear;
+    float a = tNear;
+    float gapA = 0.0;
+    float gapB = 0.0;
+    for (int i = 0; i < RAYMARCH_STEPS; i++) {
+      vec3 p = origin + ray * t;
+      float gap = p.y - marchHeight(p.xz, t * lodScale);
+      if (gap < 0.0) {
+        gapB = gap;
+        break;
+      }
+      // Close enough once the remaining error, projected along the ray, is
+      // a fraction of the pixel's footprint on the water.
+      if (gap < 0.25 * t * lodScale * -ray.y) {
+        return t;
+      }
+      a = t;
+      gapA = gap;
+      t += gap * stepScale;
+      if (t >= tFar) {
+        return tFar;
+      }
+    }
+    if (gapB >= 0.0) {
+      return t;
+    }
+    float b = t;
+    for (int i = 0; i < RAYMARCH_REFINE_STEPS; i++) {
+      float m = mix(a, b, gapA / (gapA - gapB));
+      vec3 p = origin + ray * m;
+      float gap = p.y - marchHeight(p.xz, m * lodScale);
+      if (gap < 0.0) {
+        b = m;
+        gapB = gap;
+      } else {
+        a = m;
+        gapA = gap;
+      }
+    }
+    return mix(a, b, gapA / (gapA - gapB));
+  }
+
+  vec3 normal(vec2 pos, float e, float footprint) {
+    float H = detailHeight(pos, footprint);
+    float hx = detailHeight(pos - vec2(e, 0.0), footprint);
+    float hz = detailHeight(pos + vec2(0.0, e), footprint);
+    return normalize(vec3(hx - H, e, H - hz));
+  }
+
+  vec3 getRay(vec2 fragCoord) {
+    vec2 uv = ((fragCoord.xy / iResolution.xy) * 2.0 - 1.0) * vec2(iResolution.x / iResolution.y, 1.0);
+    vec3 proj = normalize(vec3(uv.x, uv.y, ${CAMERA_PROJECTION_DEPTH}));
+    // Fixed camera angle tilted up to show more sky. u_cameraTiltOffset adds
+    // additional tilt (negative = look down more).
+    vec2 cs = cameraTilt();
+    return vec3(proj.x, cs.x * proj.y + cs.y * proj.z, cs.x * proj.z - cs.y * proj.y);
+  }
+
+  vec3 extra_cheap_atmosphere(vec3 raydir, vec3 sundir) {
+    float special_trick = 1.0 / (raydir.y * 1.0 + 0.1);
+    float special_trick2 = 1.0 / (sundir.y * 11.0 + 1.0);
+    float raysundt = pow(abs(dot(sundir, raydir)), 2.0);
+    float sundt = pow(max(0.0, dot(sundir, raydir)), 8.0);
+    float mymie = sundt * special_trick * 0.2;
+    vec3 suncolor = mix(vec3(1.0), max(vec3(0.0), vec3(1.0) - vec3(5.5, 13.0, 22.4) / 22.4), special_trick2);
+    vec3 bluesky= vec3(12.0, 12.0, 13.0) / 22.4 * suncolor;
+    vec3 bluesky2 = max(vec3(0.0), bluesky - vec3(12.0, 12.0, 13.0) * 0.002 * (special_trick + -6.0 * sundir.y * sundir.y));
+    bluesky2 *= special_trick * (0.24 + raysundt * 0.24);
+    return bluesky2 * (1.0 + 1.0 * pow(1.0 - raydir.y, 3.0));
+  }
+
+  vec3 getSunDirection() {
+    // Static sun position (no movement)
+    return normalize(vec3(-0.0773502691896258, 0.6, 0.5773502691896258));
+  }
+
+  vec3 getAtmosphere(vec3 dir) {
+     return extra_cheap_atmosphere(dir, getSunDirection()) * 0.5;
+  }
+
+  vec2 skyUV(vec3 dir) {
+    float u = atan(dir.z, dir.x) / (2.0 * PI) + 0.5;
+    float v = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    return vec2(u, v);
+  }
+
+  vec3 getDaySky(vec3 dir) {
+    return getAtmosphere(dir);
+  }
+
+  vec3 getNightSky(vec3 dir, float starAmount) {
+    vec3 topColor = vec3(0.015, 0.02, 0.04);
+    vec3 bottomColor = vec3(0.03, 0.035, 0.05);
+    vec3 color = mix(bottomColor, topColor, clamp(dir.y * 0.5 + 0.5, 0.0, 1.0));
+    // Faint glow along the horizon. Wave faces pick it up in their
+    // reflections, which is what makes the swell readable at night.
+    color += NIGHT_HORIZON_GLOW * exp(-max(dir.y, 0.0) * 9.0);
+
+    vec2 screenUv = dirToScreenUV(dir);
+    if (screenUv.x >= 0.0 && screenUv.x <= 1.0 && screenUv.y > 0.35 && screenUv.y <= 1.0) {
+      // Stars are under a pixel wide and never reach a neighbouring cell, so
+      // only the cell containing this pixel needs to be evaluated.
+      vec2 grid = vec2(40.0, 30.0);
+      vec2 cell = floor(screenUv * grid);
+      float s = star(screenUv, cell, grid);
+      float horizonFade = smoothstep(0.35, 0.55, screenUv.y);
+      vec3 starColor = vec3(1.0, 0.97, 0.9);
+      color += starColor * (s * horizonFade * starAmount);
+    }
+
+    return color;
+  }
+
+  vec3 getSky(vec3 dir, float starAmount) {
+    if (u_night <= NIGHT_EPS) {
+      return getDaySky(dir);
+    }
+    if (u_night >= 1.0 - NIGHT_EPS) {
+      return getNightSky(dir, starAmount);
+    }
+    float horizonFactor = smoothstep(0.02, 0.25, dir.y);
+    float nightBlend = pow(u_night, mix(0.35, 1.0, horizonFactor));
+    return mix(getDaySky(dir), getNightSky(dir, starAmount), nightBlend);
+  }
+
+  float sampleLogo(vec2 uv) {
+    vec2 local = (uv - u_logoCenter) / u_logoSize + 0.5;
+    float inside = step(0.0, local.x) * step(local.x, 1.0) * step(0.0, local.y) * step(local.y, 1.0);
+    float alpha = texture2D(u_logo, local).a * inside;
+    return alpha * u_logoFade;
+  }
+
+  vec3 aces_tonemap(vec3 color) {
+    mat3 m1 = mat3(
+      0.59719, 0.07600, 0.02840,
+      0.35458, 0.90834, 0.13383,
+      0.04823, 0.01566, 0.83777
+    );
+    mat3 m2 = mat3(
+      1.60475, -0.10208, -0.00327,
+      -0.53108,  1.10813, -0.07276,
+      -0.07367, -0.00605,  1.07602
+    );
+    vec3 v = m1 * color;
+    vec3 a = v * (v + 0.0245786) - 0.000090537;
+    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    return pow(clamp(m2 * (a / b), 0.0, 1.0), vec3(1.0 / 2.2));
+  }
+
+  // Film grain based on Martin Upitis's shader. Keeping this in the ocean
+  // pass avoids materializing and sampling a full-screen intermediate texture.
+  float gaussian(float z, float u, float o) {
+    return (1.0 / (o * sqrt(2.0 * 3.1415))) * exp(-(((z - u) * (z - u)) / (2.0 * (o * o))));
+  }
+
+  vec4 applyFilmGrain(vec3 color, vec2 fragCoord) {
+    float gray = dot(color, vec3(0.299, 0.587, 0.114));
+    vec2 uv = fragCoord * u_noiseScale / iResolution;
+    float seed = dot(uv, vec2(12.9898, 78.233));
+    float noise = fract(sin(seed) * 43758.5453 + u_grainTime * 1.5);
+    float variance = mix(0.75, 0.6, u_night);
+    noise = gaussian(noise, 0.0, variance * variance);
+
+    float grainIntensity = mix(0.4, 0.065, u_night);
+    gray += noise * (1.0 - gray) * grainIntensity;
+    gray = clamp(gray, 0.0, 1.0);
+
+    vec3 dark = mix(vec3(0.62), vec3(0.05), u_night);
+    vec3 light = mix(vec3(0.97), vec3(1.0), u_night);
+    return vec4(mix(dark, light, gray), 1.0);
+  }
+
+  void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 ray = getRay(fragCoord);
+    if(ray.y >= 0.0) {
+      fragColor = vec4(aces_tonemap(getSky(ray, 1.0) * 2.0), 1.0);
+      return;
+    }
+
+    vec3 origin = vec3(u_waveTime * 0.2, CAMERA_HEIGHT + u_cameraYOffset, 1.0 + u_cameraZOffset);
+    float tNear = (origin.y - WATER_TOP) / -ray.y;
+    float tFar = min((origin.y - WATER_BOTTOM) / -ray.y, MAX_DISTANCE);
+
+    // World-space size of this pixel on the water. Rays that graze the
+    // surface see a stretched footprint, which is what makes distant waves
+    // alias; widen it accordingly so their fine octaves are filtered out.
+    float pixelAngle = 2.0 / (${CAMERA_PROJECTION_DEPTH} * iResolution.y);
+    float lodScale = pixelAngle * inversesqrt(max(-ray.y, 0.01));
+
+    float dist = tNear < tFar ? raymarchwater(origin, ray, tNear, tFar, lodScale) : tFar;
+    vec3 waterHitPos = origin + ray * dist;
+    float footprint = dist * lodScale;
+
+    // Fine octaves are already filtered by footprint, so distant normals only
+    // need gentle flattening to stay calm instead of washing out to a plane.
+    float distanceBlend = min(1.0, sqrt(dist * 0.01) * 1.1);
+    vec3 N = normal(waterHitPos.xz, max(0.01, dist * pixelAngle), footprint);
+    N = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.45 * distanceBlend));
+
+    float fresnelSharp = 0.04 + 0.96 * pow(1.0 - max(0.0, dot(-N, ray)), 5.0);
+    // At distance, converge Fresnel to the smooth flat-normal value to kill speckle
+    float fresnelFlat = 0.04 + 0.96 * pow(1.0 - max(0.0, -ray.y), 5.0);
+    float fresnel = mix(fresnelSharp, fresnelFlat, 0.5 * distanceBlend);
+
+    vec3 R = reflect(ray, N);
+    R.y = abs(R.y);
+
+    vec3 reflection = getSky(R, REFLECTED_STARS);
+    reflection += vec3(sampleLogo(skyUV(R)) * LOGO_INTENSITY);
+    vec3 scatteringBase = mix(vec3(0.08, 0.08, 0.09), vec3(0.02, 0.02, 0.03), u_night);
+    vec3 scattering = scatteringBase * (0.2 + (waterHitPos.y + WATER_DEPTH) / WATER_DEPTH);
+
+    vec3 C = fresnel * reflection + scattering;
+
+    // Add distance fog
+    // At night the fog matches the sky right at the horizon so the two meet
+    // without a seam.
+    vec3 fogColor = mix(vec3(0.55, 0.55, 0.58), vec3(0.03, 0.035, 0.05) + NIGHT_HORIZON_GLOW, u_night);
+    float fogAmount = 1.0 - exp(-dist * 0.02);
+    C = mix(C, fogColor, fogAmount);
+
+    // Darken waves in light mode
+    float waveBrightness = mix(1.4, 1.9, u_night);
+    fragColor = vec4(aces_tonemap(C * waveBrightness), 1.0);
+  }
+
+  void main() {
+    vec4 sceneColor;
+    mainImage(sceneColor, gl_FragCoord.xy);
+    gl_FragColor = applyFilmGrain(sceneColor.rgb, gl_FragCoord.xy);
+  }
+`;
+}
+
+let fragmentShaderSource = buildFragmentShader(currentQuality);
+
+function createShader(gl, type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    console.error(gl.getShaderInfoLog(shader));
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function createProgram(gl, vertexShader, fragmentShader) {
+  const program = gl.createProgram();
+  gl.attachShader(program, vertexShader);
+  gl.attachShader(program, fragmentShader);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.error(gl.getProgramInfoLog(program));
+    gl.deleteProgram(program);
+    return null;
+  }
+  return program;
+}
 
 // Logo fade-in animation (skip if not on home page)
 function revealPage() {
@@ -1671,734 +2246,74 @@ function revealPage() {
   }
 }
 
-// The ocean is an FFT simulation (Tessendorf) drawn as a displaced mesh. A wave
-// spectrum is turned into tiling maps of displacement and slope, which moves
-// water sideways as well as up and gives the short, pointed crests that a plain
-// height field cannot have.
-
-// The camera looks down onto the water with a long lens; no horizon is visible.
-const OCEAN_CAMERA_TILT = -0.42;
-const OCEAN_CAMERA_DEPTH = 4.6;
-const OCEAN_CAMERA_HEIGHT = 135;
-
-// Wave time runs slower than the clock, which makes the swell feel heavy.
-const OCEAN_TIME_SCALE = 0.7;
-const OCEAN_TIME_OFFSET = 40;
-// All waves repeat after this many seconds of wave time. It keeps the phases
-// small enough for 32-bit floats, however long the page stays open.
-const OCEAN_LOOP = 1200;
-// The sea is only simulated 15 times a second and blended in between. Even the
-// smallest chop loses under 1% of its height to this. The step is in wave time,
-// so slowed-down motion simulates less often too.
-const OCEAN_STEP = OCEAN_TIME_SCALE / 15;
-
-// Swell, chop and ripples. Tile sizes in metres are unrelated so the repetition
-// does not line up. The first two layers stay well below the resolution of their
-// maps; ripples are too small to move the mesh and only contribute slopes.
-const OCEAN_TILES = [617, 83, 11.3];
-const OCEAN_MAP_SIZES = [128, 128, 256];
-const OCEAN_LAYER_LIMITS = [
-  0,
-  2 * Math.PI / 83 * 5.5,
-  2 * Math.PI / 11.3 * 5.5,
-  Infinity
-];
-const OCEAN_PEAK_LENGTH = 60;
-const OCEAN_RMS_HEIGHT = 0.022 * OCEAN_PEAK_LENGTH;
-const OCEAN_CHOP = 1.4;
-
-function getOceanView(aspect) {
-  // Narrow screens step back, otherwise a single wave fills a phone.
-  const height = OCEAN_CAMERA_HEIGHT * Math.sqrt(Math.max(1, 1.6 / aspect));
-  // Extend the mesh past the frame only as far as the tallest crests reach.
-  const crest = 4.6 * OCEAN_RMS_HEIGHT;
-  const down = Math.atan(1 / OCEAN_CAMERA_DEPTH) - OCEAN_CAMERA_TILT;
-  const bottomAngle = Math.atan(Math.tan(down) * height / (height - crest));
-  const halfWidth = height / Math.sin(down) * aspect / OCEAN_CAMERA_DEPTH;
-  return {
-    height,
-    bottom: -OCEAN_CAMERA_DEPTH * Math.tan(bottomAngle + OCEAN_CAMERA_TILT),
-    top: 1.2,
-    overscan: 1.02 + crest * OCEAN_CHOP / halfWidth
-  };
-}
-
-// Relative energy of the wave with wave vector (kx, kz).
-function oceanSpectrum(kx, kz) {
-  const k = Math.hypot(kx, kz);
-  const ratio = k / (2 * Math.PI / OCEAN_PEAK_LENGTH);
-  const energy = Math.exp(-1.25 / ratio ** 2) / k ** 4 * Math.max(1, ratio) ** -0.7;
-  const peak = 1 + 1.6 * Math.exp(-((ratio - 1) ** 2) / 0.12);
-  // Two crossing wave systems coming towards the viewer build short, pyramidal
-  // crests. Waves lose their direction as they get shorter.
-  const angle = Math.atan2(kx, -kz);
-  const power = 11 / (1 + 0.25 * Math.log2(1 + ratio));
-  const lobe = (center) => Math.max(0, Math.cos((angle - center) / 2)) ** power;
-  const direction = lobe(0.625) + 0.75 * lobe(-0.65);
-  const ripples = 1 + 4 * Math.min(1, Math.max(0, Math.log2(ratio / 6) / 3));
-  return energy * peak * direction * ripples;
-}
-
-function oceanRandom(seed) {
-  return function() {
-    seed = (seed + 0x6D2B79F5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-// Random starting amplitudes for every wave of every layer, plus the variance of
-// the slopes in each layer, which becomes roughness where waves are sub-pixel.
-function buildOceanSpectrum() {
-  let total = 0;
-  const layers = OCEAN_TILES.map((tile, layer) => {
-    const size = OCEAN_MAP_SIZES[layer];
-    const dk = 2 * Math.PI / tile;
-    const re = new Float32Array(size * size);
-    const im = new Float32Array(size * size);
-    let slope = 0;
-    for (let nz = 1 - size / 2; nz < size / 2; nz++) {
-      for (let nx = 1 - size / 2; nx < size / 2; nx++) {
-        const kx = nx * dk;
-        const kz = nz * dk;
-        const k = Math.hypot(kx, kz);
-        if (k === 0 || k < OCEAN_LAYER_LIMITS[layer] || k >= OCEAN_LAYER_LIMITS[layer + 1]) continue;
-        const energy = oceanSpectrum(kx, kz) * dk * dk;
-        total += 2 * energy;
-        slope += 2 * energy * k * k;
-        const random = oceanRandom((nx + 512) * 4099 + (nz + 512) * 131071 + layer * 7919);
-        random();
-        const radius = Math.sqrt(-Math.log(1 - random()) * energy);
-        const phase = 2 * Math.PI * random();
-        const i = ((nz + size) % size) * size + (nx + size) % size;
-        re[i] = radius * Math.cos(phase);
-        im[i] = radius * Math.sin(phase);
-      }
-    }
-    return { size, re, im, slope };
-  });
-
-  const scale = OCEAN_RMS_HEIGHT / Math.sqrt(total);
-  return layers.map(({ size, re, im, slope }) => {
-    // Every texel holds a wave and the conjugate of its opposite.
-    const data = new Float32Array(size * size * 4);
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const i = y * size + x;
-        const mirror = ((size - y) % size) * size + (size - x) % size;
-        data[i * 4 + 0] = re[i] * scale;
-        data[i * 4 + 1] = im[i] * scale;
-        data[i * 4 + 2] = re[mirror] * scale;
-        data[i * 4 + 3] = -im[mirror] * scale;
-      }
-    }
-    return { size, data, slopeVariance: slope * scale * scale };
-  });
-}
-
-function glslFloat(value) {
-  const text = String(Number(value.toPrecision(9)));
-  return /[.eE]/.test(text) ? text : text + '.0';
-}
-
-const GLSL_FULLSCREEN = `
-  void main() {
-    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-  }
-`;
-
-const GLSL_COMPLEX = `
-  vec2 mul(vec2 p, vec2 q) { return vec2(p.x * q.x - p.y * q.y, p.x * q.y + p.y * q.x); }
-  vec4 mul(vec4 p, vec2 q) { return vec4(mul(p.xy, q), mul(p.zw, q)); }
-  vec2 i(vec2 p) { return vec2(-p.y, p.x); }
-`;
-
-const GLSL_CAMERA = `
-  uniform vec2 u_resolution;
-  uniform float u_cameraHeight;
-  const float DEPTH = ${glslFloat(OCEAN_CAMERA_DEPTH)};
-  const float TILT_COS = ${glslFloat(Math.cos(OCEAN_CAMERA_TILT))};
-  const float TILT_SIN = ${glslFloat(Math.sin(OCEAN_CAMERA_TILT))};
-  const float CHOP = ${glslFloat(OCEAN_CHOP)};
-  const vec3 TILES = vec3(${OCEAN_TILES.map(glslFloat).join(', ')});
-  const vec3 MAP_SIZES = vec3(${OCEAN_MAP_SIZES.map(glslFloat).join(', ')});
-
-  vec3 rayFor(vec2 ndc) {
-    vec3 p = vec3(ndc.x * u_resolution.x / u_resolution.y, ndc.y, DEPTH);
-    return normalize(vec3(p.x, TILT_COS * p.y + TILT_SIN * p.z, TILT_COS * p.z - TILT_SIN * p.y));
-  }
-
-  // Rings from clicks on the water: (x, z, birth time, amplitude).
-  uniform vec4 u_ripples[${MAX_RIPPLES}];
-  uniform int u_rippleCount;
-  uniform float u_rippleTime;
-  const float RIPPLE_FREQUENCY = 0.42;
-
-  // Returns the slope in xy and the height in z.
-  vec3 ripples(vec2 position) {
-    vec3 sum = vec3(0.0);
-    for (int i = 0; i < u_rippleCount; i++) {
-      vec4 ripple = u_ripples[i];
-      float age = u_rippleTime - ripple.z;
-      vec2 offset = position - ripple.xy;
-      float dist = length(offset);
-      float phase = dist * RIPPLE_FREQUENCY - age * 3.2;
-      float height = ripple.w * exp(-0.45 * age - 0.017 * dist) * smoothstep(0.0, 0.3, age);
-      sum += height * vec3(offset / max(dist, 0.01) * RIPPLE_FREQUENCY * cos(phase), sin(phase));
-    }
-    return sum;
-  }
-`;
-
-const WATER_VERTEX_SHADER = `
-  ${GLSL_CAMERA}
-  uniform sampler2D u_swell;
-  uniform sampler2D u_chop;
-  uniform vec3 u_extent; // bottom, top, horizontal overscan
-  uniform vec2 u_grid;
-  in vec2 position;
-  out vec2 v_position;
-
-  void main() {
-    // Spread the grid evenly over the screen and project it onto the water.
-    vec2 ndc = vec2((position.x * 2.0 - 1.0) * u_extent.z, mix(u_extent.x, u_extent.y, position.y));
-    vec3 ray = rayFor(ndc);
-    float t = u_cameraHeight / -ray.y;
-    vec2 p = ray.xz * t;
-
-    // Filter the displacement to what the grid can represent there.
-    float across = 2.0 * u_extent.z * u_resolution.x / u_resolution.y / DEPTH * t / u_grid.x;
-    float along = (u_extent.y - u_extent.x) / DEPTH * t / u_grid.y / -ray.y;
-    vec3 lod = max(log2(sqrt(across * along) * MAP_SIZES / TILES), 0.0);
-    vec3 d = textureLod(u_swell, p / TILES.x, lod.x).xyz + textureLod(u_chop, p / TILES.y, lod.y).xyz;
-    d.x += ripples(p).z;
-
-    vec3 world = vec3(p.x + CHOP * d.y, d.x - u_cameraHeight, p.y + CHOP * d.z);
-    vec3 view = vec3(world.x, TILT_COS * world.y - TILT_SIN * world.z, TILT_SIN * world.y + TILT_COS * world.z);
-    float near = u_cameraHeight * 0.2;
-    float far = u_cameraHeight * 40.0;
-    v_position = p;
-    gl_Position = vec4(
-      view.x * DEPTH * u_resolution.y / u_resolution.x,
-      view.y * DEPTH,
-      (view.z * (far + near) - 2.0 * far * near) / (far - near),
-      view.z
-    );
-  }
-`;
-
-const WATER_FRAGMENT_SHADER = `
-  ${GLSL_CAMERA}
-  uniform sampler2D u_swell;
-  uniform sampler2D u_chop;
-  uniform sampler2D u_swellSlopes;
-  uniform sampler2D u_chopSlopes;
-  uniform sampler2D u_rippleSlopes;
-  uniform vec3 u_slopeVariance;
-  uniform float u_night;
-  uniform vec4 u_textArea; // center, radius
-  uniform float u_textAreaStrength;
-  in vec2 v_position;
-  out vec4 color;
-
-  // Average Fresnel reflection of a surface with the given roughness.
-  float fresnel(float c, float sigma) {
-    return 0.02 + 0.98 * pow(1.0 - c, 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
-  }
-
-  // Overcast sky by day, a low glow and soft moonlight at night.
-  float skyLight(vec3 d) {
-    float y = max(d.y, 0.0);
-    float day = mix(1.0, 0.62, smoothstep(0.0, 0.9, y)) * (1.0 + 0.16 * d.x);
-    vec3 moon = normalize(vec3(-0.35, 0.28, 1.0));
-    float night = 0.10 + 0.9 * exp(-y * 3.2) + 1.1 * pow(max(dot(d, moon), 0.0), 10.0);
-    return mix(day, night, u_night);
-  }
-
-  void main() {
-    vec4 slopes = texture(u_swellSlopes, v_position / TILES.x) + texture(u_chopSlopes, v_position / TILES.y);
-    slopes.xy += texture(u_rippleSlopes, v_position / TILES.z).xy + ripples(v_position).xy;
-    float twist = CHOP * (texture(u_swell, v_position / TILES.x).w + texture(u_chop, v_position / TILES.y).w);
-    vec3 tx = vec3(max(1.0 + CHOP * slopes.z, 0.15), slopes.x, twist);
-    vec3 tz = vec3(twist, slopes.y, max(1.0 + CHOP * slopes.w, 0.15));
-    vec3 normal = normalize(cross(tz, tx));
-
-    // Waves too small for a pixel turn into roughness instead of vanishing.
-    vec2 width = max(fwidth(v_position), vec2(1e-5));
-    vec3 lost = clamp(log2(sqrt(width.x * width.y) * MAP_SIZES / TILES) / 7.0, 0.0, 1.0);
-    float sigma = sqrt(dot(lost, u_slopeVariance) * 0.5);
-
-    vec2 uv = gl_FragCoord.xy / u_resolution;
-    vec3 view = -rayFor(uv * 2.0 - 1.0);
-    float facing = dot(normal, view);
-    vec3 reflected = reflect(-view, normal);
-    reflected.y = abs(reflected.y);
-    float light = fresnel(max(facing, 0.02), sigma) * skyLight(reflected) + 0.005;
-
-    // Express light relative to calm water at the same angle. This keeps the
-    // tones even down the frame instead of a bright-to-dark ramp.
-    float calm = fresnel(view.y, sigma) * skyLight(vec3(-view.x, view.y, -view.z)) + 0.005;
-    // Fresnel goes flat on faces turned towards us, so a term linear in slope
-    // keeps the ripple texture alive inside the dark masses.
-    float stops = 0.42 * log2(light / calm) + 2.6 * (view.y - facing);
-    float tone = 1.0 / (1.0 + exp(-(stops * mix(1.05, 1.35, u_night) + mix(0.35, -0.8, u_night))));
-
-    // Lift the shadows behind dark text, without a visible panel: around the
-    // main text, and slightly along the rows of the header and footer.
-    vec2 q = (uv - u_textArea.xy) / u_textArea.zw;
-    float lift = exp(-dot(q, q) * dot(q, q)) * u_textAreaStrength;
-    lift = max(lift, 0.6 * smoothstep(0.2, 0.08, min(uv.y, 1.0 - uv.y)));
-
-    vec3 dayShadow = mix(vec3(0.385, 0.39, 0.378), vec3(0.56, 0.562, 0.552), lift);
-    vec3 day = mix(dayShadow, vec3(0.83, 0.826, 0.805), tone);
-    vec3 night = mix(vec3(0.062, 0.064, 0.070), vec3(0.47, 0.475, 0.49), tone);
-    color = vec4(mix(day, night, u_night), 1.0);
-  }
-`;
-
-const COMPOSITE_FRAGMENT_SHADER = `
-  uniform sampler2D u_water;
-  uniform vec2 u_resolution;
-  uniform float u_night;
-  uniform float u_grainSeed;
-  out vec4 color;
-
-  float hash(vec2 p) {
-    vec3 q = fract(vec3(p.xyx) * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-  }
-
-  void main() {
-    float grain = hash(gl_FragCoord.xy + u_grainSeed) - 0.5;
-    vec3 water = texture(u_water, gl_FragCoord.xy / u_resolution).rgb;
-    color = vec4(water + grain * mix(0.05, 0.03, u_night), 1.0);
-  }
-`;
-
-function range(count) {
-  return Array.from({ length: count }, (_, i) => i);
-}
-
-function glslOutputs(type, count) {
-  return range(count).map((i) => `layout(location = ${i}) out ${type} o${i};`).join('\n  ');
-}
-
-// Advances the starting amplitudes to a point in time.
-function buildEvolveShader(type, outputs, layers, body) {
-  return `
-  uniform sampler2D ${range(layers).map((i) => `u_input${i}`).join(', ')};
-  uniform float u_tiles[${layers}];
-  uniform float u_time;
-  ${glslOutputs(type, outputs)}
-  ${GLSL_COMPLEX}
-  const float TAU = 6.28318530718;
-
-  vec2 wave(sampler2D amplitudes, ivec2 texel, vec2 k) {
-    // Deep water dispersion, rounded so that every wave repeats after the loop.
-    float cycles = floor(sqrt(9.81 * length(k)) * ${glslFloat(OCEAN_LOOP / (2 * Math.PI))} + 0.5);
-    float phase = TAU * fract(cycles * (u_time / ${glslFloat(OCEAN_LOOP)}));
-    vec2 e = vec2(cos(phase), sin(phase));
-    vec4 a = texelFetch(amplitudes, texel, 0);
-    return mul(a.xy, vec2(e.x, -e.y)) + mul(a.zw, e);
-  }
-
-  // Each complex transform carries two real fields: height and sideways
-  // displacement in a, slopes and the stretching of the surface in b.
-  void surface(sampler2D amplitudes, ivec2 texel, vec2 k, out vec4 a, out vec4 b) {
-    float len = max(length(k), 1e-6);
-    vec2 h = wave(amplitudes, texel, k);
-    vec2 dx = i(h) * k.x / len;
-    vec2 dz = i(h) * k.y / len;
-    vec2 dxx = -h * k.x * k.x / len;
-    vec2 dzz = -h * k.y * k.y / len;
-    vec2 dxz = -h * k.x * k.y / len;
-    a = vec4(h + i(dx), dz + i(dxz));
-    b = vec4(i(h) * k.x + i(i(h) * k.y), dxx + i(dzz));
-  }
-
-  void main() {
-    ivec2 texel = ivec2(gl_FragCoord.xy);
-    int size = textureSize(u_input0, 0).x;
-    vec2 n = vec2(texel - ivec2(greaterThanEqual(texel, ivec2(size / 2))) * size) * TAU;
-    ${body}
-  }
-`;
-}
-
-// One step of a Stockham FFT: radix 4, or radix 2 for odd powers of two.
-function buildFftShader(type, outputs) {
-  const swizzle = type === 'vec2' ? '.xy' : '';
-  const read = (i, at) => `texelFetch(u_input${i}, ${at}, 0)${swizzle}`;
-  const each = (line) => range(outputs).map(line).join('\n    ');
-  return `
-  uniform sampler2D ${range(outputs).map((i) => `u_input${i}`).join(', ')};
-  uniform int u_done;
-  uniform int u_radix;
-  uniform bool u_vertical;
-  ${glslOutputs(type, outputs)}
-  ${GLSL_COMPLEX}
-
-  ivec2 at(ivec2 texel, int n) {
-    return u_vertical ? ivec2(texel.x, n) : ivec2(n, texel.y);
-  }
-
-  void main() {
-    ivec2 texel = ivec2(gl_FragCoord.xy);
-    int n = u_vertical ? texel.y : texel.x;
-    int span = u_done * u_radix;
-    int stride = textureSize(u_input0, 0).x / u_radix;
-    int first = (n / span) * u_done + n % u_done;
-    float angle = 6.28318530718 * float(n % span) / float(span);
-    vec2 w1 = vec2(cos(angle), sin(angle));
-    ivec2 t0 = at(texel, first);
-    ivec2 t1 = at(texel, first + stride);
-    ${each((i) => `o${i} = ${read(i, 't0')} + mul(${read(i, 't1')}, w1);`)}
-    if (u_radix == 4) {
-      vec2 w2 = mul(w1, w1);
-      vec2 w3 = mul(w2, w1);
-      ivec2 t2 = at(texel, first + stride * 2);
-      ivec2 t3 = at(texel, first + stride * 3);
-      ${each((i) => `o${i} += mul(${read(i, 't2')}, w2) + mul(${read(i, 't3')}, w3);`)}
-    }
-  }
-`;
-}
-
-function buildBlendShader(type, outputs) {
-  const swizzle = type === 'vec2' ? '.xy' : '';
-  return `
-  uniform sampler2D ${range(outputs).map((i) => `u_from${i}, u_to${i}`).join(', ')};
-  uniform float u_mix;
-  ${glslOutputs(type, outputs)}
-  void main() {
-    ivec2 texel = ivec2(gl_FragCoord.xy);
-    ${range(outputs).map((i) => `o${i} = mix(texelFetch(u_from${i}, texel, 0)${swizzle}, texelFetch(u_to${i}, texel, 0)${swizzle}, u_mix);`).join('\n    ')}
-  }
-`;
-}
-
-function createProgram(vertexSource, fragmentSource) {
-  const program = gl.createProgram();
-  [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]].forEach(([type, source]) => {
-    const shader = gl.createShader(type);
-    gl.shaderSource(shader, `#version 300 es
-  precision highp float;
-  precision highp int;
-  precision highp sampler2D;
-  ${source}`);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      throw new Error(gl.getShaderInfoLog(shader) || 'Shader compilation failed');
-    }
-    gl.attachShader(program, shader);
-  });
-  gl.bindAttribLocation(program, 0, 'position');
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(program) || 'Program linking failed');
-  }
-  const uniforms = {};
-  const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
-  for (let i = 0; i < count; i++) {
-    const name = gl.getActiveUniform(program, i).name;
-    uniforms[name.replace('[0]', '')] = gl.getUniformLocation(program, name);
-  }
-  return { program, uniforms };
-}
-
-function bindTexture(unit, texture, location) {
-  gl.activeTexture(gl.TEXTURE0 + unit);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.uniform1i(location, unit);
-}
-
-// Throws if the device cannot run it.
-function createOcean() {
-  // Phones may only offer half floats as render targets, which is enough.
-  const fullFloat = gl.getExtension('EXT_color_buffer_float');
-  if (!fullFloat && !gl.getExtension('EXT_color_buffer_half_float')) {
-    throw new Error('Floating point render targets are not supported');
-  }
-  const anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
-
-  function createMap(format, size, filtered) {
-    const texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, filtered ? Math.log2(size) + 1 : 1, format, size, size);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filtered ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filtered ? gl.LINEAR : gl.NEAREST);
-    if (filtered && anisotropy) {
-      gl.texParameterf(gl.TEXTURE_2D, anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, 4);
-    }
-    return texture;
-  }
-
-  function createTarget(format, size, count, filtered) {
-    const textures = range(count).map(() => createMap(format, size, filtered));
-    const framebuffer = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    textures.forEach((texture, i) => {
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, texture, 0);
-    });
-    gl.drawBuffers(textures.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      throw new Error('Ocean render target is not supported');
-    }
-    return { textures, framebuffer };
-  }
-
-  const spectrum = buildOceanSpectrum();
-  const amplitudes = spectrum.map(({ size, data }) => {
-    const texture = createMap(gl.RGBA32F, size, false);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, size, size, gl.RGBA, gl.FLOAT, data);
-    return texture;
-  });
-  const slopeVariance = spectrum.map((layer) => layer.slopeVariance);
-
-  function createSimulation({ layers, offset, type, outputs, body }) {
-    const size = OCEAN_MAP_SIZES[layers[0]];
-    const half = type === 'vec4' ? gl.RGBA16F : gl.RG16F;
-    const full = type === 'vec4' ? gl.RGBA32F : gl.RG32F;
-    const scratchFormat = fullFloat ? full : half;
-    const radixes = Math.log2(size) % 2 ? [2] : [];
-    for (let done = radixes[0] || 1; done < size; done *= 4) radixes.push(4);
-    return {
-      layers,
-      offset,
-      size,
-      radixes,
-      index: null,
-      evolve: createProgram(GLSL_FULLSCREEN, buildEvolveShader(type, outputs, layers.length, body)),
-      fft: createProgram(GLSL_FULLSCREEN, buildFftShader(type, outputs)),
-      blend: createProgram(GLSL_FULLSCREEN, buildBlendShader(type, outputs)),
-      scratch: [0, 1].map(() => createTarget(scratchFormat, size, outputs, false)),
-      states: [0, 1].map(() => createTarget(half, size, outputs, false)),
-      result: createTarget(half, size, outputs, true)
-    };
-  }
-
-  // Swell and chop share every pass. The offset staggers the two simulations so
-  // they do not both land on the same frame.
-  const surface = createSimulation({
-    layers: [0, 1],
-    offset: 0,
-    type: 'vec4',
-    outputs: 4,
-    body: `surface(u_input0, texel, n / u_tiles[0], o0, o1);
-    surface(u_input1, texel, n / u_tiles[1], o2, o3);`
-  });
-  const ripple = createSimulation({
-    layers: [2],
-    offset: 0.5,
-    type: 'vec2',
-    outputs: 1,
-    body: `vec2 k = n / u_tiles[0];
-    vec2 h = wave(u_input0, texel, k);
-    o0 = i(h) * k.x + i(i(h) * k.y);`
-  });
-
-  const water = createProgram(WATER_VERTEX_SHADER, WATER_FRAGMENT_SHADER);
-  const composite = createProgram(GLSL_FULLSCREEN, COMPOSITE_FRAGMENT_SHADER);
-  const emptyVertexArray = gl.createVertexArray();
-
-  function runSimulation(simulation, time, output) {
-    const { layers, radixes, evolve, fft, scratch } = simulation;
-    gl.useProgram(evolve.program);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, scratch[0].framebuffer);
-    layers.forEach((layer, i) => bindTexture(i, amplitudes[layer], evolve.uniforms[`u_input${i}`]));
-    gl.uniform1fv(evolve.uniforms.u_tiles, layers.map((layer) => OCEAN_TILES[layer]));
-    gl.uniform1f(evolve.uniforms.u_time, time % OCEAN_LOOP);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    gl.useProgram(fft.program);
-    let source = 0;
-    for (let axis = 0; axis < 2; axis++) {
-      gl.uniform1i(fft.uniforms.u_vertical, axis);
-      let done = 1;
-      radixes.forEach((radix, step) => {
-        const isLast = axis === 1 && step === radixes.length - 1;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, (isLast ? output : scratch[1 - source]).framebuffer);
-        scratch[source].textures.forEach((texture, i) => bindTexture(i, texture, fft.uniforms[`u_input${i}`]));
-        gl.uniform1i(fft.uniforms.u_done, done);
-        gl.uniform1i(fft.uniforms.u_radix, radix);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        done *= radix;
-        source = 1 - source;
-      });
-    }
-  }
-
-  function simulate(time) {
-    gl.disable(gl.DEPTH_TEST);
-    gl.bindVertexArray(emptyVertexArray);
-    [surface, ripple].forEach((simulation) => {
-      const { size, offset, states, blend, result } = simulation;
-      gl.viewport(0, 0, size, size);
-
-      const position = time / OCEAN_STEP + offset;
-      const index = Math.floor(position);
-      if (index !== simulation.index) {
-        const timeOf = (i) => (i - offset) * OCEAN_STEP;
-        if (simulation.index === null || index !== simulation.index + 1) {
-          runSimulation(simulation, timeOf(index), states[1]);
-        }
-        states.reverse();
-        runSimulation(simulation, timeOf(index + 1), states[1]);
-        simulation.index = index;
-      }
-
-      gl.useProgram(blend.program);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, result.framebuffer);
-      result.textures.forEach((_, i) => {
-        bindTexture(i * 2, states[0].textures[i], blend.uniforms[`u_from${i}`]);
-        bindTexture(i * 2 + 1, states[1].textures[i], blend.uniforms[`u_to${i}`]);
-      });
-      gl.uniform1f(blend.uniforms.u_mix, position - index);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-      gl.activeTexture(gl.TEXTURE0);
-      result.textures.forEach((texture) => {
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.generateMipmap(gl.TEXTURE_2D);
-      });
-    });
-  }
-
-  let grid = null;
-  function buildGrid([columns, rows]) {
-    if (grid) {
-      gl.deleteVertexArray(grid.vertexArray);
-      grid.buffers.forEach((buffer) => gl.deleteBuffer(buffer));
-    }
-    const positions = new Float32Array((columns + 1) * (rows + 1) * 2);
-    const indices = new Uint32Array(columns * rows * 6);
-    let p = 0;
-    let n = 0;
-    for (let y = 0; y <= rows; y++) {
-      for (let x = 0; x <= columns; x++) {
-        positions[p++] = x / columns;
-        positions[p++] = y / rows;
-        if (x === columns || y === rows) continue;
-        const a = y * (columns + 1) + x;
-        const b = a + columns + 1;
-        indices.set([a, a + 1, b, b, a + 1, b + 1], n);
-        n += 6;
-      }
-    }
-    const vertexArray = gl.createVertexArray();
-    const buffers = [gl.createBuffer(), gl.createBuffer()];
-    gl.bindVertexArray(vertexArray);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffers[0]);
-    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[1]);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-    gl.bindVertexArray(null);
-    grid = { vertexArray, buffers, columns, rows, count: n };
-  }
-
-  let waterTarget = null;
-  function getWaterTarget(width, height) {
-    if (waterTarget && waterTarget.width === width && waterTarget.height === height) {
-      return waterTarget;
-    }
-    if (waterTarget) {
-      gl.deleteTexture(waterTarget.texture);
-      gl.deleteRenderbuffer(waterTarget.depth);
-      gl.deleteFramebuffer(waterTarget.framebuffer);
-    }
-    const texture = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const depth = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
-    const framebuffer = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    waterTarget = { texture, depth, framebuffer, width, height };
-    return waterTarget;
-  }
-
-  function draw({ scale, night, grainSeed, rippleTime }) {
-    const width = Math.max(1, Math.round(canvas.width * scale));
-    const height = Math.max(1, Math.round(canvas.height * scale));
-    const target = getWaterTarget(width, height);
-    const view = getOceanView(canvas.width / canvas.height);
-
-    let uniforms = water.uniforms;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-    gl.viewport(0, 0, width, height);
-    gl.enable(gl.DEPTH_TEST);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(water.program);
-    gl.uniform2f(uniforms.u_resolution, width, height);
-    gl.uniform1f(uniforms.u_cameraHeight, view.height);
-    gl.uniform3f(uniforms.u_extent, view.bottom, view.top, view.overscan);
-    gl.uniform2f(uniforms.u_grid, grid.columns, grid.rows);
-    gl.uniform3fv(uniforms.u_slopeVariance, slopeVariance);
-    gl.uniform1f(uniforms.u_night, night);
-    gl.uniform4fv(uniforms.u_textArea, textArea);
-    gl.uniform1f(uniforms.u_textAreaStrength, textAreaStrength);
-    gl.uniform4fv(uniforms.u_ripples, getRippleUniforms(rippleTime));
-    gl.uniform1i(uniforms.u_rippleCount, ripples.length);
-    gl.uniform1f(uniforms.u_rippleTime, rippleTime);
-    bindTexture(0, surface.result.textures[0], uniforms.u_swell);
-    bindTexture(1, surface.result.textures[1], uniforms.u_swellSlopes);
-    bindTexture(2, surface.result.textures[2], uniforms.u_chop);
-    bindTexture(3, surface.result.textures[3], uniforms.u_chopSlopes);
-    bindTexture(4, ripple.result.textures[0], uniforms.u_rippleSlopes);
-    gl.bindVertexArray(grid.vertexArray);
-    gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
-    gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
-
-    uniforms = composite.uniforms;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.disable(gl.DEPTH_TEST);
-    gl.useProgram(composite.program);
-    gl.uniform2f(uniforms.u_resolution, canvas.width, canvas.height);
-    gl.uniform1f(uniforms.u_night, night);
-    gl.uniform1f(uniforms.u_grainSeed, grainSeed);
-    bindTexture(0, target.texture, uniforms.u_water);
-    gl.bindVertexArray(emptyVertexArray);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-
-  return { buildGrid, simulate, draw };
-}
-
-// Devices without WebGL 2 or float render targets, and browsers that blocked
-// WebGL (as Chrome does after GPU trouble), get no ocean, but the page still has
+// Without WebGL (unsupported, turned off, or blocked by the browser, as
+// Chrome does after GPU trouble) there is no ocean, but the page still has
 // to fade in.
-let ocean = null;
-if (gl) {
-  try {
-    ocean = createOcean();
-    ocean.buildGrid(QUALITY_SETTINGS[currentQuality].grid);
-  } catch (error) {
-    ocean = null;
-    console.warn('Unable to render the ocean.', error);
-  }
-}
-if (!ocean) {
+if (!gl) {
   revealPage();
   return;
+}
+
+// Ocean wave program
+const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
+let oceanFragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSource);
+let program = createProgram(gl, vertexShader, oceanFragmentShader);
+
+const positionBuffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+  -1, -1, 1, -1, -1, 1,
+  -1, 1, 1, -1, 1, 1
+]), gl.STATIC_DRAW);
+
+let positionLocation = gl.getAttribLocation(program, 'position');
+let resolutionLocation = gl.getUniformLocation(program, 'iResolution');
+let timeLocation = gl.getUniformLocation(program, 'iTime');
+let waveTimeLocation = gl.getUniformLocation(program, 'u_waveTime');
+let grainTimeLocation = gl.getUniformLocation(program, 'u_grainTime');
+let noiseScaleLocation = gl.getUniformLocation(program, 'u_noiseScale');
+let logoTextureLocation = gl.getUniformLocation(program, 'u_logo');
+let logoCenterLocation = gl.getUniformLocation(program, 'u_logoCenter');
+let logoSizeLocation = gl.getUniformLocation(program, 'u_logoSize');
+let logoFadeLocation = gl.getUniformLocation(program, 'u_logoFade');
+let ripplesLocation = gl.getUniformLocation(program, 'u_ripples');
+let rippleCountLocation = gl.getUniformLocation(program, 'u_rippleCount');
+let nightLocation = gl.getUniformLocation(program, 'u_night');
+let cameraYOffsetLocation = gl.getUniformLocation(program, 'u_cameraYOffset');
+let cameraZOffsetLocation = gl.getUniformLocation(program, 'u_cameraZOffset');
+let cameraTiltOffsetLocation = gl.getUniformLocation(program, 'u_cameraTiltOffset');
+
+function rebuildOceanProgram() {
+  fragmentShaderSource = buildFragmentShader(currentQuality);
+  if (oceanFragmentShader) gl.deleteShader(oceanFragmentShader);
+  if (program) gl.deleteProgram(program);
+  
+  oceanFragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSource);
+  program = createProgram(gl, vertexShader, oceanFragmentShader);
+  
+  positionLocation = gl.getAttribLocation(program, 'position');
+  resolutionLocation = gl.getUniformLocation(program, 'iResolution');
+  timeLocation = gl.getUniformLocation(program, 'iTime');
+  waveTimeLocation = gl.getUniformLocation(program, 'u_waveTime');
+  grainTimeLocation = gl.getUniformLocation(program, 'u_grainTime');
+  noiseScaleLocation = gl.getUniformLocation(program, 'u_noiseScale');
+  logoTextureLocation = gl.getUniformLocation(program, 'u_logo');
+  logoCenterLocation = gl.getUniformLocation(program, 'u_logoCenter');
+  logoSizeLocation = gl.getUniformLocation(program, 'u_logoSize');
+  logoFadeLocation = gl.getUniformLocation(program, 'u_logoFade');
+  ripplesLocation = gl.getUniformLocation(program, 'u_ripples');
+  rippleCountLocation = gl.getUniformLocation(program, 'u_rippleCount');
+  nightLocation = gl.getUniformLocation(program, 'u_night');
+  cameraYOffsetLocation = gl.getUniformLocation(program, 'u_cameraYOffset');
+  cameraZOffsetLocation = gl.getUniformLocation(program, 'u_cameraZOffset');
+  cameraTiltOffsetLocation = gl.getUniformLocation(program, 'u_cameraTiltOffset');
 }
 
 function setQuality(quality) {
   if (!QUALITY_LEVELS.includes(quality) || quality === currentQuality) return;
   currentQuality = quality;
-  ocean.buildGrid(QUALITY_SETTINGS[quality].grid);
+  rebuildOceanProgram();
+  resize();
   lastQualityChangeTime = performance.now();
 }
 
@@ -2433,20 +2348,77 @@ function updateAutoQuality(time, fps) {
   }
 }
 
+const logoCenter = [0.53, 0.72];
+let logoSize = [0.18, 0.18 / 1.32];
+let logoFadeStart = null;
+const logoTexture = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, logoTexture);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+function setupLogoTexture() {
+  const img = new Image();
+  img.onload = () => {
+    const logoAspect = img.naturalWidth && img.naturalHeight
+      ? img.naturalWidth / img.naturalHeight
+      : 1.32;
+    const baseSize = 0.18;
+    logoSize = [baseSize, baseSize / logoAspect];
+
+    const width = 512;
+    const height = Math.max(1, Math.round(width / logoAspect));
+    const logoCanvas = document.createElement('canvas');
+    logoCanvas.width = width;
+    logoCanvas.height = height;
+    const ctx = logoCanvas.getContext('2d');
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    gl.bindTexture(gl.TEXTURE_2D, logoTexture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, logoCanvas);
+    updateLogoPlacement();
+  };
+
+  img.onerror = () => {
+    console.warn('Unable to load logo SVG for texture.');
+  };
+
+  img.src = LOGO_SVG_URL;
+}
+
 function resize() {
   // Use the canvas's CSS layout size (set by 100vw × 100dvh in CSS),
   // which remains stable during pinch/browser zoom.
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
-  const pixelRatio = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO);
-  canvas.width = Math.round(width * pixelRatio);
-  canvas.height = Math.round(height * pixelRatio);
-  syncHeroAnchorPosition(true);
+  // Render at reduced resolution based on quality setting
+  // Use higher scale on low DPI screens for sharper rendering
+  const isLowDpi = window.devicePixelRatio < LOW_DPI_THRESHOLD;
+  const settings = QUALITY_SETTINGS[currentQuality];
+  const qualityScale = isLowDpi ? settings.lowDpiScale : settings.scale;
+  const resolutionScale = contentPageResolutionReduced
+    ? CONTENT_PAGE_RESOLUTION_SCALE
+    : 1.0;
+  const scale = qualityScale * resolutionScale;
+  canvas.width = Math.round(width * window.devicePixelRatio * scale);
+  canvas.height = Math.round(height * window.devicePixelRatio * scale);
+  updateLogoPlacement();
+  syncSceneHorizonPosition(true);
 }
 
 window.addEventListener('resize', resize);
 resize();
+setupLogoTexture();
+// Recalculate logo reflection placement once the logo image has its intrinsic dimensions
+if (logo.complete) {
+  updateLogoPlacement();
+} else {
+  logo.addEventListener('load', updateLogoPlacement);
+}
 
 // FPS tracking
 let frameCount = 0;
@@ -2469,7 +2441,6 @@ let waveSpeedTo = waveSpeed;
 let grainSpeedTo = grainSpeed;
 let contentFrameRateCapActive = false;
 let nextContentRenderTime = null;
-let lastRenderTime = null;
 
 function updateAmbientMotionClocks(time, contentPage) {
   const reduced = shouldReduceAmbientMotion(contentPage);
@@ -2515,19 +2486,23 @@ function updateAmbientMotionClocks(time, contentPage) {
   lastAmbientMotionTime = time;
 }
 
-// Keep the transition smooth at the regular frame rate and full resolution, then reduce GPU work once a content page has settled into its
+// Keep the transition smooth at the display's native refresh rate and full
+// resolution, then reduce GPU work once a content page has settled into its
 // slower ambient motion.
 function shouldRenderAmbientFrame(time, contentPage) {
   const shouldReduceContentResources = contentPage &&
     ambientMotionIsReduced &&
     ambientSpeedTransitionElapsed >= AMBIENT_MOTION_SPEED_TRANSITION_DURATION;
 
-  contentPageResolutionReduced = shouldReduceContentResources;
+  if (contentPageResolutionReduced !== shouldReduceContentResources) {
+    contentPageResolutionReduced = shouldReduceContentResources;
+    resize();
+  }
 
   if (!shouldReduceContentResources) {
     contentFrameRateCapActive = false;
     nextContentRenderTime = null;
-    return lastRenderTime === null || time - lastRenderTime >= MIN_FRAME_INTERVAL;
+    return true;
   }
 
   if (!contentFrameRateCapActive || nextContentRenderTime === null) {
@@ -2547,25 +2522,47 @@ function shouldRenderAmbientFrame(time, contentPage) {
 }
 
 // Ripple system
+const MAX_RIPPLES = 10;
 const RIPPLE_LIFETIME = 12;
 const ripples = []; // Array of {x, z, time, amplitude}
 const rippleUniformData = new Float32Array(MAX_RIPPLES * 4);
 
-function screenToWaterHit(clientX, clientY) {
+function screenToWaterHit(clientX, clientY, time) {
   const rect = canvas.getBoundingClientRect();
-  const view = getOceanView(rect.width / rect.height);
-  const x = ((clientX - rect.left) / rect.width * 2 - 1) * rect.width / rect.height;
-  const y = 1 - (clientY - rect.top) / rect.height * 2;
-  // Same camera tilt as rayFor() in GLSL. Every ray points down at the water.
-  const c = Math.cos(OCEAN_CAMERA_TILT);
-  const n = Math.sin(OCEAN_CAMERA_TILT);
-  const rayY = c * y + n * OCEAN_CAMERA_DEPTH;
-  const rayZ = c * OCEAN_CAMERA_DEPTH - n * y;
-  const t = -view.height / rayY;
-  return { x: x * t, z: rayZ * t };
+  const ndcX = (clientX - rect.left) / rect.width * 2 - 1;
+  const ndcY = -((clientY - rect.top) / rect.height * 2 - 1);
+  
+  const aspect = canvas.width / canvas.height;
+  let rayX = ndcX * aspect;
+  let rayY = ndcY;
+  let rayZ = CAMERA_PROJECTION_DEPTH;
+  const len = Math.hypot(rayX, rayY, rayZ);
+  rayX /= len; rayY /= len; rayZ /= len;
+  
+  // Apply camera tilt around the X axis (matches the GLSL shader):
+  // newY = cos(a)*y + sin(a)*z
+  // newZ = -sin(a)*y + cos(a)*z
+  const tiltAngle = BASE_CAMERA_TILT + cameraTiltOffset;
+  const cosTilt = Math.cos(tiltAngle);
+  const sinTilt = Math.sin(tiltAngle);
+  const newY = rayY * cosTilt + rayZ * sinTilt;
+  const newZ = -rayY * sinTilt + rayZ * cosTilt;
+  rayY = newY;
+  rayZ = newZ;
+  
+  // Camera position (matches shader, including offsets)
+  const camX = time * 0.2;
+  const camY = 1.5 + cameraYOffset; // CAMERA_HEIGHT + offset
+  const camZ = 1.0 + cameraZOffset;
+  
+  // Intersect with y=0 plane
+  if (rayY >= 0) return null; // Looking up, no water hit
+  
+  const t = -camY / rayY;
+  return { x: camX + rayX * t, z: camZ + rayZ * t };
 }
 
-function addRipple(worldX, worldZ, time, amplitude) {
+function addRipple(worldX, worldZ, time, amplitude = 0.22) {
   ripples.push({ x: worldX, z: worldZ, time: time, amplitude: amplitude });
   if (ripples.length > MAX_RIPPLES) {
     ripples.shift();
@@ -2590,41 +2587,90 @@ function getRippleUniforms(time) {
   return rippleUniformData;
 }
 
-// The light theme sets dark text directly on the water. Shadows behind the
-// text of the current page are lifted so it stays readable over dark waves.
-let textAreaElement = null;
-let textAreaStrength = 0;
-const textArea = [0.5, 0.5, 1, 1]; // center and radius, relative to the canvas
+function wrapUVDelta(a, b) {
+  let d = a - b;
+  if (d > 0.5) d -= 1.0;
+  if (d < -0.5) d += 1.0;
+  return d;
+}
 
-function updateTextArea(delta) {
-  const element = document.querySelector('.home-hero-text, .error-text');
-  if (element !== textAreaElement) {
-    // Fade out behind the previous text before moving on to the next one.
-    textAreaStrength = Math.max(0, textAreaStrength - delta / 0.4);
-    if (textAreaStrength > 0) return;
-    textAreaElement = element;
+function screenPosToSkyUV(screenX, screenY, aspect) {
+  const uvX = screenX * 2 - 1;
+  const uvY = screenY * 2 - 1;
+  const projX = uvX * aspect;
+  const projY = uvY;
+  const projZ = CAMERA_PROJECTION_DEPTH;
+
+  const projLen = Math.hypot(projX, projY, projZ);
+  let rayX = projX / projLen;
+  let rayY = projY / projLen;
+  let rayZ = projZ / projLen;
+
+  // Apply camera tilt around the X axis (matches the GLSL shader)
+  const tiltAngle = BASE_CAMERA_TILT + cameraTiltOffset;
+  const cosTilt = Math.cos(tiltAngle);
+  const sinTilt = Math.sin(tiltAngle);
+  const rotatedY = rayY * cosTilt + rayZ * sinTilt;
+  const rotatedZ = -rayY * sinTilt + rayZ * cosTilt;
+  rayY = rotatedY;
+  rayZ = rotatedZ;
+
+  if (rayY < 0) return null;
+
+  const u = ((Math.atan2(rayZ, rayX) / (2 * Math.PI)) + 0.5) % 1;
+  const v = Math.min(1, Math.max(0, rayY * 0.5 + 0.5));
+  return { u, v };
+}
+
+function updateLogoPlacement() {
+  if (!logo) return;
+  const canvasRect = canvas.getBoundingClientRect();
+  const logoRect = logo.getBoundingClientRect();
+  if (!canvasRect.width || !canvasRect.height) return;
+  // Skip if logo hasn't loaded yet (height unknown)
+  if (!logoRect.height) return;
+
+  const centerX = (logoRect.left + logoRect.width / 2 - canvasRect.left) / canvasRect.width;
+  const centerY = 1 - (logoRect.top + logoRect.height / 2 - canvasRect.top) / canvasRect.height;
+  const aspect = canvas.width / canvas.height;
+  const centerUV = screenPosToSkyUV(centerX, centerY, aspect);
+  if (!centerUV) return;
+
+  const halfWidth = (logoRect.width / 2) / canvasRect.width;
+  const halfHeight = (logoRect.height / 2) / canvasRect.height;
+  const leftUV = screenPosToSkyUV(centerX - halfWidth, centerY, aspect);
+  const rightUV = screenPosToSkyUV(centerX + halfWidth, centerY, aspect);
+  const upUV = screenPosToSkyUV(centerX, centerY + halfHeight, aspect);
+  const downUV = screenPosToSkyUV(centerX, centerY - halfHeight, aspect);
+
+  let sizeU = logoSize[0];
+  let sizeV = logoSize[1];
+
+  if (leftUV && rightUV) {
+    sizeU = Math.abs(wrapUVDelta(rightUV.u, leftUV.u));
   }
-  if (!element) return;
-  textAreaStrength = Math.min(1, textAreaStrength + delta / 0.4);
-  const rect = element.getBoundingClientRect();
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  textArea[0] = (rect.left + rect.width / 2) / width;
-  textArea[1] = 1 - (rect.top + rect.height / 2) / height;
-  textArea[2] = rect.width / 2 / width * 1.2 + 0.03;
-  textArea[3] = rect.height / 2 / height + 0.15;
+  if (upUV && downUV) {
+    sizeV = Math.abs(upUV.v - downUV.v);
+  }
+
+  logoCenter[0] = centerUV.u;
+  logoCenter[1] = centerUV.v;
+  logoSize[0] = sizeU;
+  logoSize[1] = sizeV;
 }
 
 // Ripple on click
 canvas.addEventListener('click', (e) => {
-  const hit = screenToWaterHit(e.clientX, e.clientY);
-  addRipple(hit.x, hit.z, waveTime, 1.2);
+  const hit = screenToWaterHit(e.clientX, e.clientY, waveTime);
+  if (hit) {
+    addRipple(hit.x, hit.z, waveTime, 0.18);
+  }
 });
 
 // Mark shader as ready after first successful frame
 let shaderReady = false;
 function markShaderReady() {
-  if (!shaderReady) {
+  if (!shaderReady && program) {
     shaderReady = true;
     canvas.classList.add('shader-ready');
   }
@@ -2657,20 +2703,47 @@ function render(time) {
     }
   }
 
-  updateTextArea(lastRenderTime === null ? 1 : (time - lastRenderTime) * 0.001);
-  lastRenderTime = time;
+  if (logoFadeStart === null) {
+    logoFadeStart = time + LOGO_FADE_DELAY;
+  }
+  const logoProgress = Math.min(Math.max((time - logoFadeStart) / LOGO_FADE_DURATION, 0), 1);
+  const logoFade = logoProgress * LOGO_FADE_TARGET;
+  const nightValue = updateNightBlend(time);
+  const cameraChanged = updateCamera404(time);
+  if (cameraChanged && sceneHorizonGeometry) {
+    syncSceneHorizonPosition(false);
+  }
 
-  const isLowDpi = window.devicePixelRatio < LOW_DPI_THRESHOLD;
-  ocean.simulate(OCEAN_TIME_OFFSET + waveTime * OCEAN_TIME_SCALE);
-  ocean.draw({
-    scale: QUALITY_SETTINGS[currentQuality].waterScale *
-      (isLowDpi ? LOW_DPI_WATER_SCALE : 1.0) *
-      (contentPageResolutionReduced ? CONTENT_PAGE_WATER_SCALE : 1.0),
-    night: updateNightBlend(time),
-    // New grain about eight times a second.
-    grainSeed: Math.floor(grainTime * 8.4) % 512 * 17,
-    rippleTime: waveTime
-  });
+  // Render the ocean and film grain directly to the canvas. The former
+  // three-pass pipeline performed two redundant full-screen draws and forced
+  // a tile-store/texture-load round trip on mobile and Apple GPUs.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.useProgram(program);
+  gl.enableVertexAttribArray(positionLocation);
+  gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+  gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+  gl.uniform2f(resolutionLocation, canvas.width, canvas.height);
+  gl.uniform1f(timeLocation, time * 0.001);
+  gl.uniform1f(waveTimeLocation, waveTime);
+  gl.uniform1f(grainTimeLocation, grainTime);
+  const noiseScale = window.devicePixelRatio < LOW_DPI_THRESHOLD ? LOW_DPI_NOISE_SCALE : 1.0;
+  gl.uniform1f(noiseScaleLocation, noiseScale);
+  gl.uniform2f(logoCenterLocation, logoCenter[0], logoCenter[1]);
+  gl.uniform2f(logoSizeLocation, logoSize[0], logoSize[1]);
+  gl.uniform1f(logoFadeLocation, logoFade);
+  gl.uniform1f(nightLocation, nightValue);
+  gl.uniform1f(cameraYOffsetLocation, cameraYOffset);
+  gl.uniform1f(cameraZOffsetLocation, cameraZOffset);
+  gl.uniform1f(cameraTiltOffsetLocation, cameraTiltOffset);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, logoTexture);
+  gl.uniform1i(logoTextureLocation, 0);
+
+  gl.uniform4fv(ripplesLocation, getRippleUniforms(waveTime));
+  gl.uniform1i(rippleCountLocation, ripples.length);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
   markShaderReady();
   requestAnimationFrame(render);
 }
