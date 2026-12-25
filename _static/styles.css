@@ -799,33 +799,35 @@ body:not(.theme-night) .nav-link::after {
    keeps it readable over passing waves: a wide glow behind the whole menu, which
    grows as it opens, and a tight one around the letters. */
 .top-nav {
-  --menu-halo: rgba(226, 226, 220, 0.9);
+  --menu-halo: rgb(226, 226, 220);
+  --menu-letter-halo: rgba(226, 226, 220, 0.5);
 }
 
 .theme-night .top-nav {
-  --menu-halo: rgba(12, 12, 14, 0.9);
+  --menu-halo: rgb(12, 12, 14);
+  --menu-letter-halo: rgba(12, 12, 14, 0.5);
 }
 
 body:not(:has(.content-page)) .top-nav :is(.nav-link, .menu-label, #theme-toggle) {
-  text-shadow: 0 0 2px var(--menu-halo), 0 0 6px var(--menu-halo), 0 0 14px var(--menu-halo), 0 0 24px var(--menu-halo);
+  text-shadow: 0 0 3px var(--menu-letter-halo), 0 0 12px var(--menu-letter-halo);
   transition-property: color, text-shadow;
 }
 
 body:not(:has(.content-page)) .top-nav::before {
   content: "";
   position: absolute;
-  inset: -28px -44px;
+  inset: -48px -72px;
   z-index: -1;
-  border-radius: 40px;
+  border-radius: 80px;
   background: var(--menu-halo);
-  filter: blur(26px);
-  opacity: 0.7;
+  filter: blur(56px);
+  opacity: 0.42;
   pointer-events: none;
   transition: background-color 0.52s ease;
 }
 
 body:not(:has(.content-page)) .top-nav .theme-icon svg {
-  filter: drop-shadow(0 0 2px var(--menu-halo)) drop-shadow(0 0 5px var(--menu-halo)) drop-shadow(0 0 10px var(--menu-halo));
+  filter: drop-shadow(0 0 1.5px var(--menu-letter-halo)) drop-shadow(0 0 6px var(--menu-letter-halo));
   transition: filter 0.52s ease;
 }
 
