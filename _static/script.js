@@ -1682,11 +1682,9 @@ function revealPage() {
 const OCEAN_CAMERA_DEPTH = 2.2;
 const OCEAN_CAMERA_TILT = Math.atan((1 - 2 * HERO_ANCHOR_FROM_BOTTOM) / OCEAN_CAMERA_DEPTH);
 const OCEAN_CAMERA_HEIGHT = 16;
-// The mesh stops this far (in radians) below the horizon. Beyond it the water
-// has faded into the sky anyway.
-const OCEAN_HORIZON_GAP = 0.0015;
-// Distance over which the water fades into the haze on the horizon.
-const OCEAN_FOG_DISTANCE = 1400;
+// The mesh stops this far (in radians) below the horizon, a fraction of a pixel.
+// The composite pass closes the gap and draws the horizon as a sharp line.
+const OCEAN_HORIZON_GAP = 0.0003;
 
 // Wave time runs slower than the clock, which makes the swell feel heavy.
 const OCEAN_TIME_SCALE = 0.7;
@@ -1829,7 +1827,7 @@ const GLSL_CAMERA = `
   const float TILT_COS = ${glslFloat(Math.cos(OCEAN_CAMERA_TILT))};
   const float TILT_SIN = ${glslFloat(Math.sin(OCEAN_CAMERA_TILT))};
   const float CHOP = ${glslFloat(OCEAN_CHOP)};
-  const float FOG_DISTANCE = ${glslFloat(OCEAN_FOG_DISTANCE)};
+  const float HORIZON = ${glslFloat(HERO_ANCHOR_FROM_BOTTOM)};
   const vec3 TILES = vec3(${OCEAN_TILES.map(glslFloat).join(', ')});
   const vec3 MAP_SIZES = vec3(${OCEAN_MAP_SIZES.map(glslFloat).join(', ')});
 
@@ -1838,12 +1836,12 @@ const GLSL_CAMERA = `
     return normalize(vec3(p.x, TILT_COS * p.y + TILT_SIN * p.z, TILT_COS * p.z - TILT_SIN * p.y));
   }
 
-  // Overcast and brightest at the horizon by day, a faint glow on the horizon
-  // under a dark sky at night. The water fades into skyColor(0.0) far out.
+  // Overcast and brightest at the horizon by day. The night sky is nearly even
+  // and slightly darker towards the horizon.
   vec3 skyColor(float y, float night) {
     float h = max(y, 0.0);
-    vec3 day = mix(vec3(0.86, 0.858, 0.842), vec3(0.75, 0.752, 0.745), smoothstep(0.0, 0.45, h));
-    vec3 dark = mix(vec3(0.15, 0.155, 0.17), vec3(0.055, 0.06, 0.075), smoothstep(0.0, 0.3, h));
+    vec3 day = mix(vec3(0.89, 0.888, 0.872), vec3(0.75, 0.752, 0.745), smoothstep(0.0, 0.45, h));
+    vec3 dark = mix(vec3(0.062, 0.065, 0.074), vec3(0.078, 0.082, 0.094), smoothstep(0.0, 0.5, h));
     return mix(day, dark, night);
   }
 
@@ -1935,7 +1933,15 @@ const WATER_FRAGMENT_SHADER = `
   }
 
   void main() {
-    vec4 slopes = texture(u_swellSlopes, v_position / TILES.x) + texture(u_chopSlopes, v_position / TILES.y);
+    // Near the horizon a pixel covers a long, thin strip of water. Averaging all
+    // of it leaves a flat grey band, so only part of the strip is sampled, which
+    // keeps the fine streaks of distant waves. The camera stands still, so this
+    // does not flicker.
+    vec2 dx = dFdx(v_position);
+    vec2 dy = dFdy(v_position);
+    dy *= min(1.0, 6.0 * length(dx) / max(length(dy), 1e-5));
+    vec4 slopes = textureGrad(u_swellSlopes, v_position / TILES.x, dx / TILES.x, dy / TILES.x) +
+      textureGrad(u_chopSlopes, v_position / TILES.y, dx / TILES.y, dy / TILES.y);
     slopes.xy += texture(u_rippleSlopes, v_position / TILES.z).xy + ripples(v_position).xy;
     float twist = CHOP * (texture(u_swell, v_position / TILES.x).w + texture(u_chop, v_position / TILES.y).w);
     vec3 tx = vec3(max(1.0 + CHOP * slopes.z, 0.15), slopes.x, twist);
@@ -1960,7 +1966,12 @@ const WATER_FRAGMENT_SHADER = `
     // Fresnel goes flat on faces turned towards us, so a term linear in slope
     // keeps the ripple texture alive inside the dark masses.
     float stops = 0.42 * log2(light / calm) + 2.6 * (view.y - facing);
-    float tone = 1.0 / (1.0 + exp(-(stops * mix(1.05, 1.35, u_night) + mix(0.35, -0.8, u_night))));
+    // Far out only the wave faces turned towards us are visible. They mirror the
+    // darker sky higher up, so by day the water is darkest right below the horizon. At night it
+    // stays a little lighter than the sky, which is what draws the line.
+    float grazing = exp(-view.y / 0.035);
+    stops = stops * (1.0 - 0.3 * grazing) - mix(1.9, 0.6, u_night) * grazing;
+    float tone = 1.0 / (1.0 + exp(-(stops * mix(1.05, 1.35, u_night) + mix(0.9, -0.8, u_night))));
 
     // Lift the shadows behind dark text, without a visible panel: around the
     // main text, and slightly along the rows of the header and footer.
@@ -1971,12 +1982,7 @@ const WATER_FRAGMENT_SHADER = `
     vec3 dayShadow = mix(vec3(0.385, 0.39, 0.378), vec3(0.56, 0.562, 0.552), lift);
     vec3 day = mix(dayShadow, vec3(0.83, 0.826, 0.805), tone);
     vec3 night = mix(vec3(0.062, 0.064, 0.070), vec3(0.47, 0.475, 0.49), tone);
-
-    // Distant water fades into the haze, so it meets the sky without a seam.
-    float dist = length(vec3(v_position.x, u_cameraHeight, v_position.y));
-    float fog = 1.0 - exp(-dist / FOG_DISTANCE);
-    // Written premultiplied: the composite pass shows the sky where alpha is 0.
-    color = vec4(mix(mix(day, night, u_night), skyColor(0.0, u_night), fog), 1.0);
+    color = vec4(mix(day, night, u_night), 1.0);
   }
 `;
 
@@ -2011,17 +2017,58 @@ const COMPOSITE_FRAGMENT_SHADER = `
     return smoothstep(size, size * 0.2, d) * flicker * mix(0.6, 1.4, hash(cell + 0.6));
   }
 
+  float noise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = p - cell;
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(
+      mix(hash(cell), hash(cell + vec2(1.0, 0.0)), f.x),
+      mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+
+  float layeredNoise(vec2 p, int octaves) {
+    float sum = 0.0;
+    float weight = 0.5;
+    for (int i = 0; i < octaves; i++) {
+      sum += weight * noise(p);
+      p = mat2(1.6, 1.2, -1.2, 1.6) * p + 17.3;
+      weight *= 0.5;
+    }
+    return sum / (1.0 - 2.0 * weight);
+  }
+
+  // Soft cloud banks on a plane overhead, so they flatten towards the horizon.
+  // Returns brightness to add to the sky: grey undersides and lighter gaps.
+  float clouds(vec3 ray) {
+    vec2 p = ray.xz / (ray.y + 0.14) * vec2(0.8, 1.3) + vec2(u_time * 0.006, 4.0);
+    float warp = layeredNoise(p * 0.9 + 31.7, 3);
+    float density = layeredNoise(p + vec2(1.6, 0.9) * (warp - 0.5) - vec2(0.0, u_time * 0.002), 5);
+    float bank = smoothstep(0.34, 0.72, density);
+    // Keep the sky behind the hero text, just above the horizon, calm and bright.
+    return mix(0.045, -0.065, bank) * smoothstep(0.03, 0.26, ray.y);
+  }
+
   void main() {
     vec2 uv = gl_FragCoord.xy / u_resolution;
     vec3 ray = rayFor(uv * 2.0 - 1.0);
     vec3 sky = skyColor(ray.y, u_night);
+    if (u_night < 1.0 && ray.y > 0.0) {
+      sky += clouds(ray) * (1.0 - u_night);
+    }
     if (u_night > 0.0 && ray.y > 0.0) {
       sky += vec3(1.0, 0.97, 0.9) * stars(uv) * smoothstep(0.02, 0.12, ray.y) * u_night * 0.8;
     }
 
     float grain = hash(gl_FragCoord.xy + u_grainSeed) - 0.5;
-    vec4 water = texture(u_water, uv);
-    color = vec4(sky * (1.0 - water.a) + water.rgb + grain * mix(0.05, 0.03, u_night), 1.0);
+    // The water is rendered below full resolution. Sampling it no closer to the
+    // horizon than its last full rows, and cutting it off here, keeps the edge
+    // sharp instead of blending it with the empty rows above.
+    float lastRow = HORIZON - 2.0 / float(textureSize(u_water, 0).y);
+    vec3 water = texture(u_water, vec2(uv.x, min(uv.y, lastRow))).rgb;
+    float above = clamp((uv.y - HORIZON) * u_resolution.y + 0.5, 0.0, 1.0);
+    color = vec4(mix(water, sky, above) + grain * mix(0.05, 0.03, u_night), 1.0);
   }
 `;
 
@@ -2386,7 +2433,6 @@ function createOcean() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.enable(gl.DEPTH_TEST);
-    gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(water.program);
     gl.uniform2f(uniforms.u_resolution, width, height);
