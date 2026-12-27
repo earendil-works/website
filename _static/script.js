@@ -2528,16 +2528,28 @@ function updateAutoQuality(time, fps) {
   }
 }
 
+// Changing the size of a canvas clears it to black. The render loop skips frames,
+// so the size is only changed there, right before drawing, or resizing the window
+// would flicker.
+let canvasSizeOutdated = true;
+
 function resize() {
+  canvasSizeOutdated = true;
+  syncHeroAnchorPosition(true);
+}
+
+function updateCanvasSize() {
   // Use the canvas's CSS layout size (set by 100vw × 100dvh in CSS),
   // which remains stable during pinch/browser zoom.
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
   const pixelRatio = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO);
-  canvas.width = Math.round(width * pixelRatio);
-  canvas.height = Math.round(height * pixelRatio);
-  syncHeroAnchorPosition(true);
+  const pixelWidth = Math.round(width * pixelRatio);
+  const pixelHeight = Math.round(height * pixelRatio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  canvasSizeOutdated = false;
 }
 
 window.addEventListener('resize', resize);
@@ -2731,7 +2743,7 @@ function render(time) {
   const contentPage = isContentPage();
   updateAmbientMotionClocks(time, contentPage);
 
-  if (!shouldRenderAmbientFrame(time, contentPage)) {
+  if (!shouldRenderAmbientFrame(time, contentPage) && !canvasSizeOutdated) {
     requestAnimationFrame(render);
     return;
   }
@@ -2754,6 +2766,7 @@ function render(time) {
     }
   }
 
+  if (canvasSizeOutdated) updateCanvasSize();
   updateTextArea(lastRenderTime === null ? 1 : (time - lastRenderTime) * 0.001);
   lastRenderTime = time;
 
