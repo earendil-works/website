@@ -1836,6 +1836,29 @@ const GLSL_CAMERA = `
     return normalize(vec3(p.x, TILT_COS * p.y + TILT_SIN * p.z, TILT_COS * p.z - TILT_SIN * p.y));
   }
 
+  // Screen anchor at the waterline, model scale (zero when absent), heading.
+  uniform vec4 u_shipPose;
+  vec2 shipHeading() {
+    return vec2(cos(u_shipPose.w), sin(u_shipPose.w));
+  }
+  vec2 shipCenter() {
+    vec3 ray = rayFor(u_shipPose.xy * 2.0 - 1.0);
+    return ray.xz * (u_cameraHeight / -ray.y);
+  }
+
+  vec4 projectWorld(vec3 world) {
+    world.y -= u_cameraHeight;
+    vec3 view = vec3(world.x, TILT_COS * world.y - TILT_SIN * world.z, TILT_SIN * world.y + TILT_COS * world.z);
+    float near = u_cameraHeight * 0.2;
+    float far = u_cameraHeight * 2.0 / ${glslFloat(OCEAN_HORIZON_GAP)};
+    return vec4(
+      view.x * DEPTH * u_resolution.y / u_resolution.x,
+      view.y * DEPTH,
+      (view.z * (far + near) - 2.0 * far * near) / (far - near),
+      view.z
+    );
+  }
+
   // Overcast and brightest at the horizon by day. The night sky is nearly even
   // and slightly darker towards the horizon.
   vec3 skyColor(float y, float night) {
@@ -1890,17 +1913,8 @@ const WATER_VERTEX_SHADER = `
     vec3 d = textureLod(u_swell, p / TILES.x, lod.x).xyz + textureLod(u_chop, p / TILES.y, lod.y).xyz;
     d.x += ripples(p).z;
 
-    vec3 world = vec3(p.x + CHOP * d.y, d.x - u_cameraHeight, p.y + CHOP * d.z);
-    vec3 view = vec3(world.x, TILT_COS * world.y - TILT_SIN * world.z, TILT_SIN * world.y + TILT_COS * world.z);
-    float near = u_cameraHeight * 0.2;
-    float far = u_cameraHeight * 2.0 / ${glslFloat(OCEAN_HORIZON_GAP)};
     v_position = p;
-    gl_Position = vec4(
-      view.x * DEPTH * u_resolution.y / u_resolution.x,
-      view.y * DEPTH,
-      (view.z * (far + near) - 2.0 * far * near) / (far - near),
-      view.z
-    );
+    gl_Position = projectWorld(vec3(p.x + CHOP * d.y, d.x, p.y + CHOP * d.z));
   }
 `;
 
@@ -1982,7 +1996,21 @@ const WATER_FRAGMENT_SHADER = `
     vec3 dayShadow = mix(vec3(0.385, 0.39, 0.378), vec3(0.56, 0.562, 0.552), lift);
     vec3 day = mix(dayShadow, vec3(0.83, 0.826, 0.805), tone);
     vec3 night = mix(vec3(0.062, 0.064, 0.070), vec3(0.47, 0.475, 0.49), tone);
-    color = vec4(mix(day, night, u_night), 1.0);
+    vec3 water = mix(day, night, u_night);
+    if (u_shipPose.z > 0.0) {
+      vec2 offset = (v_position - shipCenter()) / u_shipPose.z;
+      vec2 heading = shipHeading();
+      float along = dot(offset, heading);
+      float side = abs(dot(offset, vec2(-heading.y, heading.x)));
+      vec2 hull = vec2(along / 10.0, side / 5.0);
+      float shadow = exp(-dot(hull, hull));
+      float wake = side - 0.25 * (11.0 - along) - normal.x * 2.0;
+      float foam = exp(-wake * wake * 0.7) * smoothstep(-44.0, -8.0, along)
+        * (1.0 - smoothstep(0.0, 11.0, along)) * smoothstep(-0.2, 0.2, normal.z);
+      water += 0.15 * foam - water * 0.38 * shadow;
+    }
+    // Preserve the wave slope to break up the reflection in the composite.
+    color = vec4(water, normal.z * 0.5 + 0.5);
   }
 `;
 
@@ -1991,6 +2019,8 @@ const WATER_FRAGMENT_SHADER = `
 const COMPOSITE_FRAGMENT_SHADER = `
   ${GLSL_CAMERA}
   uniform sampler2D u_water;
+  uniform sampler2D u_ship;
+  uniform vec4 u_shipRect;
   uniform float u_night;
   uniform float u_grainSeed;
   uniform float u_time;
@@ -2066,9 +2096,22 @@ const COMPOSITE_FRAGMENT_SHADER = `
     // horizon than its last full rows, and cutting it off here, keeps the edge
     // sharp instead of blending it with the empty rows above.
     float lastRow = HORIZON - 2.0 / float(textureSize(u_water, 0).y);
-    vec3 water = texture(u_water, vec2(uv.x, min(uv.y, lastRow))).rgb;
+    vec4 water = texture(u_water, vec2(uv.x, min(uv.y, lastRow)));
     float above = clamp((uv.y - HORIZON) * u_resolution.y + 0.5, 0.0, 1.0);
-    color = vec4(mix(water, sky, above) + grain * mix(0.05, 0.03, u_night), 1.0);
+    vec3 scene = mix(water.rgb, sky, above);
+    if (u_shipPose.z > 0.0) {
+      vec2 local = (uv - u_shipRect.xy) / u_shipRect.zw;
+      float below = u_shipPose.y - uv.y;
+      if (below > 0.0 && below < 0.16 && abs(local.x - 0.5) < 0.4) {
+        float slope = water.a * 2.0 - 1.0;
+        vec2 mirror = local + vec2(slope * 0.24, (2.0 * below + slope * 0.36) / u_shipRect.w);
+        vec4 reflection = textureLod(u_ship, mirror, 4.0);
+        scene += (reflection.rgb - scene * reflection.a) * 0.42 * (1.0 - smoothstep(0.0, 0.16, below));
+      }
+      vec4 ship = texture(u_ship, local);
+      scene = scene * (1.0 - ship.a) + ship.rgb;
+    }
+    color = vec4(scene + grain * mix(0.05, 0.03, u_night), 1.0);
   }
 `;
 
@@ -2429,30 +2472,43 @@ function createOcean() {
     const target = getWaterTarget(width, height);
     const view = getOceanView(canvas.width / canvas.height);
 
+    const ship = voyage?.(target, view.height, rippleTime);
+    if (voyage && !ship) voyage = null;
+    const pose = ship ? ship.pose : NO_SHIP;
+
     let uniforms = water.uniforms;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const rings = getRippleUniforms(rippleTime);
+    function setSurfaceUniforms(locations) {
+      gl.uniform2f(locations.u_resolution, width, height);
+      gl.uniform1f(locations.u_cameraHeight, view.height);
+      gl.uniform1f(locations.u_night, night);
+      gl.uniform4fv(locations.u_shipPose, pose);
+      gl.uniform4fv(locations.u_ripples, rings);
+      gl.uniform1i(locations.u_rippleCount, ripples.length);
+      gl.uniform1f(locations.u_rippleTime, rippleTime);
+      bindTexture(0, surface.result.textures[0], locations.u_swell);
+      bindTexture(2, surface.result.textures[2], locations.u_chop);
+    }
+
     gl.useProgram(water.program);
-    gl.uniform2f(uniforms.u_resolution, width, height);
-    gl.uniform1f(uniforms.u_cameraHeight, view.height);
+    setSurfaceUniforms(uniforms);
     gl.uniform3f(uniforms.u_extent, view.bottom, view.top, view.overscan);
     gl.uniform2f(uniforms.u_grid, grid.columns, grid.rows);
     gl.uniform3fv(uniforms.u_slopeVariance, slopeVariance);
-    gl.uniform1f(uniforms.u_night, night);
     gl.uniform4fv(uniforms.u_textArea, textArea);
     gl.uniform1f(uniforms.u_textAreaStrength, textAreaStrength);
-    gl.uniform4fv(uniforms.u_ripples, getRippleUniforms(rippleTime));
-    gl.uniform1i(uniforms.u_rippleCount, ripples.length);
-    gl.uniform1f(uniforms.u_rippleTime, rippleTime);
-    bindTexture(0, surface.result.textures[0], uniforms.u_swell);
     bindTexture(1, surface.result.textures[1], uniforms.u_swellSlopes);
-    bindTexture(2, surface.result.textures[2], uniforms.u_chop);
     bindTexture(3, surface.result.textures[3], uniforms.u_chopSlopes);
     bindTexture(4, ripple.result.textures[0], uniforms.u_rippleSlopes);
     gl.bindVertexArray(grid.vertexArray);
     gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
+
+    if (ship) ship.draw(target, setSurfaceUniforms);
     gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
 
     uniforms = composite.uniforms;
@@ -2465,6 +2521,11 @@ function createOcean() {
     gl.uniform1f(uniforms.u_grainSeed, grainSeed);
     gl.uniform1f(uniforms.u_time, rippleTime);
     bindTexture(0, target.texture, uniforms.u_water);
+    gl.uniform4fv(uniforms.u_shipPose, pose);
+    if (ship) {
+      gl.uniform4fv(uniforms.u_shipRect, ship.rect);
+      bindTexture(1, ship.texture, uniforms.u_ship);
+    }
     gl.bindVertexArray(emptyVertexArray);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
@@ -2722,6 +2783,31 @@ function updateTextArea(delta) {
   textArea[2] = rect.width / 2 / width * 1.2 + 0.03;
   textArea[3] = rect.height / 2 / height + 0.15;
 }
+
+// Eight taps anywhere on the page, including the frame over the canvas.
+// Don't load the model or allocate its render target until the first voyage.
+const NO_SHIP = new Float32Array(4);
+let launchShip = null;
+let voyage = null;
+let tapCount = 0;
+let lastTap = 0;
+document.addEventListener('click', async (event) => {
+  if (voyage || tapCount === 8) return;
+  if (event.target.closest('a, button, input, select, textarea, [contenteditable]')) return;
+  tapCount = event.timeStamp - lastTap > 1200 ? 1 : tapCount + 1;
+  lastTap = event.timeStamp;
+  if (tapCount !== 8) return;
+  try {
+    if (!launchShip) {
+      const { createShip } = await import('/static/ship.js');
+      launchShip = createShip(gl, createProgram, GLSL_CAMERA);
+    }
+    voyage = launchShip(waveTime);
+  } catch (error) {
+    console.warn('Unable to launch the ship.', error);
+  }
+  tapCount = 0;
+});
 
 // Ripple on click
 canvas.addEventListener('click', (e) => {
