@@ -1836,6 +1836,9 @@ const GLSL_CAMERA = `
     return normalize(vec3(p.x, TILT_COS * p.y + TILT_SIN * p.z, TILT_COS * p.z - TILT_SIN * p.y));
   }
 
+  // Low over the horizon, behind everything in view.
+  const vec3 MOON = normalize(vec3(-0.35, 0.28, 1.0));
+
   // Screen anchor at the waterline, model scale (zero when absent), heading.
   uniform vec4 u_shipPose;
   vec2 shipHeading() {
@@ -1929,8 +1932,32 @@ const WATER_FRAGMENT_SHADER = `
   uniform float u_night;
   uniform vec4 u_textArea; // center, radius
   uniform float u_textAreaStrength;
+  uniform sampler2D u_ship;
+  uniform vec4 u_shipRect;
   in vec2 v_position;
   out vec4 color;
+
+  // The ship as seen in this patch of water, as light in the units of
+  // skyLight, and how much of the sky it hides.
+  vec2 shipReflection(vec3 reflected, float sigma) {
+    // The ship was drawn mirrored in the calm sea. Follow the reflected ray
+    // to a plane standing upright through the ship, and look up where that
+    // point lies in the mirror image. A tilted facet bends the ray, which
+    // near the horizon stretches the image into long streaks.
+    vec2 center = shipCenter();
+    vec3 facing = normalize(vec3(center.x, 0.0, center.y));
+    float t = dot(vec3(center.x, 0.0, center.y) - vec3(v_position.x, 0.0, v_position.y), facing) / dot(reflected, facing);
+    if (reflected.y <= 0.0 || t <= 0.0) return vec2(0.0);
+    vec3 hit = vec3(v_position.x, 0.0, v_position.y) + reflected * t;
+    vec4 clip = projectWorld(hit * vec3(1.0, -1.0, 1.0));
+    vec2 local = (clip.xy / clip.w * 0.5 + 0.5 - u_shipRect.xy) / u_shipRect.zw;
+    if (any(greaterThan(abs(local - 0.5), vec2(0.5)))) return vec2(0.0);
+    // Waves below the pixel size scatter the ray over a cone.
+    float spread = sigma * t / length(hit - vec3(0.0, u_cameraHeight, 0.0));
+    float blur = spread * 0.5 * DEPTH / u_shipRect.w * float(textureSize(u_ship, 0).y);
+    vec2 ship = textureLod(u_ship, local, log2(max(blur, 1.0))).gb;
+    return vec2(ship.x / max(ship.y, 1e-3) / skyColor(0.0, u_night).x, ship.y);
+  }
 
   // Average Fresnel reflection of a surface with the given roughness.
   float fresnel(float c, float sigma) {
@@ -1941,8 +1968,7 @@ const WATER_FRAGMENT_SHADER = `
   float skyLight(vec3 d) {
     float y = max(d.y, 0.0);
     float day = mix(1.0, 0.62, smoothstep(0.0, 0.9, y)) * (1.0 + 0.16 * d.x);
-    vec3 moon = normalize(vec3(-0.35, 0.28, 1.0));
-    float night = 0.10 + 0.9 * exp(-y * 3.2) + 1.1 * pow(max(dot(d, moon), 0.0), 10.0);
+    float night = 0.10 + 0.9 * exp(-y * 3.2) + 1.1 * pow(max(dot(d, MOON), 0.0), 10.0);
     return mix(day, night, u_night);
   }
 
@@ -1971,8 +1997,10 @@ const WATER_FRAGMENT_SHADER = `
     vec3 view = -rayFor(uv * 2.0 - 1.0);
     float facing = dot(normal, view);
     vec3 reflected = reflect(-view, normal);
+    vec2 ship = u_shipPose.z > 0.0 ? shipReflection(reflected, sigma) : vec2(0.0);
     reflected.y = abs(reflected.y);
-    float light = fresnel(max(facing, 0.02), sigma) * skyLight(reflected) + 0.005;
+    float sky = mix(skyLight(reflected), ship.x, ship.y);
+    float light = fresnel(max(facing, 0.02), sigma) * sky + 0.005;
 
     // Express light relative to calm water at the same angle. This keeps the
     // tones even down the frame instead of a bright-to-dark ramp.
@@ -2002,12 +2030,10 @@ const WATER_FRAGMENT_SHADER = `
       vec2 heading = shipHeading();
       float along = dot(offset, heading);
       float side = abs(dot(offset, vec2(-heading.y, heading.x)));
-      vec2 hull = vec2(along / 10.0, side / 5.0);
-      float shadow = exp(-dot(hull, hull));
       float wake = side - 0.25 * (11.0 - along) - normal.x * 2.0;
       float foam = exp(-wake * wake * 0.7) * smoothstep(-44.0, -8.0, along)
         * (1.0 - smoothstep(0.0, 11.0, along)) * smoothstep(-0.2, 0.2, normal.z);
-      water += 0.15 * foam - water * 0.38 * shadow;
+      water += 0.15 * foam;
     }
     // Preserve the wave slope to break up the reflection in the composite.
     color = vec4(water, normal.z * 0.5 + 0.5);
@@ -2080,6 +2106,20 @@ const COMPOSITE_FRAGMENT_SHADER = `
     return mix(0.045, -0.065, bank) * smoothstep(0.03, 0.26, ray.y);
   }
 
+  // Cloth scatters the light that passes through it, so the sea and the
+  // horizon behind the sail are out of focus.
+  vec3 behindSail(vec2 uv, vec3 sky, float lastRow) {
+    vec2 radius = 0.08 * u_shipRect.zw;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 24; i++) {
+      float angle = 2.39996 * float(i);
+      vec2 p = uv + radius * sqrt((float(i) + 0.5) / 24.0) * vec2(cos(angle), sin(angle));
+      float above = clamp((p.y - HORIZON) * u_resolution.y + 0.5, 0.0, 1.0);
+      sum += mix(texture(u_water, vec2(p.x, min(p.y, lastRow))).rgb, sky, above);
+    }
+    return sum / 24.0;
+  }
+
   void main() {
     vec2 uv = gl_FragCoord.xy / u_resolution;
     vec3 ray = rayFor(uv * 2.0 - 1.0);
@@ -2101,15 +2141,10 @@ const COMPOSITE_FRAGMENT_SHADER = `
     vec3 scene = mix(water.rgb, sky, above);
     if (u_shipPose.z > 0.0) {
       vec2 local = (uv - u_shipRect.xy) / u_shipRect.zw;
-      float below = u_shipPose.y - uv.y;
-      if (below > 0.0 && below < 0.16 && abs(local.x - 0.5) < 0.4) {
-        float slope = water.a * 2.0 - 1.0;
-        vec2 mirror = local + vec2(slope * 0.24, (2.0 * below + slope * 0.36) / u_shipRect.w);
-        vec4 reflection = textureLod(u_ship, mirror, 4.0);
-        scene += (reflection.rgb - scene * reflection.a) * 0.42 * (1.0 - smoothstep(0.0, 0.16, below));
-      }
+      // Grey in red, coverage in alpha, and in blue what shines through the sail.
       vec4 ship = texture(u_ship, local);
-      scene = scene * (1.0 - ship.a) + ship.rgb;
+      scene = scene * (1.0 - ship.a) + ship.r;
+      if (ship.b > 0.0) scene += ship.b * behindSail(uv, sky, lastRow);
     }
     color = vec4(scene + grain * mix(0.05, 0.03, u_night), 1.0);
   }
@@ -2445,7 +2480,7 @@ function createOcean() {
     }
     if (waterTarget) {
       gl.deleteTexture(waterTarget.texture);
-      gl.deleteRenderbuffer(waterTarget.depth);
+      gl.deleteTexture(waterTarget.depth);
       gl.deleteFramebuffer(waterTarget.framebuffer);
     }
     const texture = gl.createTexture();
@@ -2455,13 +2490,18 @@ function createOcean() {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const depth = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+    // A texture, so the ship can test against the waves with filtering.
+    const depth = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, depth);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
     waterTarget = { texture, depth, framebuffer, width, height };
     return waterTarget;
   }
@@ -2477,11 +2517,7 @@ function createOcean() {
     const pose = ship ? ship.pose : NO_SHIP;
 
     let uniforms = water.uniforms;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-    gl.viewport(0, 0, width, height);
     gl.enable(gl.DEPTH_TEST);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
     const rings = getRippleUniforms(rippleTime);
     function setSurfaceUniforms(locations) {
       gl.uniform2f(locations.u_resolution, width, height);
@@ -2495,6 +2531,12 @@ function createOcean() {
       bindTexture(2, surface.result.textures[2], locations.u_chop);
     }
 
+    // The water reflects the ship, so its mirror image comes first.
+    if (ship) ship.reflect(target, setSurfaceUniforms);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.viewport(0, 0, width, height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
     gl.useProgram(water.program);
     setSurfaceUniforms(uniforms);
     gl.uniform3f(uniforms.u_extent, view.bottom, view.top, view.overscan);
@@ -2505,8 +2547,15 @@ function createOcean() {
     bindTexture(1, surface.result.textures[1], uniforms.u_swellSlopes);
     bindTexture(3, surface.result.textures[3], uniforms.u_chopSlopes);
     bindTexture(4, ripple.result.textures[0], uniforms.u_rippleSlopes);
+    if (ship) {
+      gl.uniform4fv(uniforms.u_shipRect, ship.mirrorRect);
+      bindTexture(5, ship.texture, uniforms.u_ship);
+    }
     gl.bindVertexArray(grid.vertexArray);
     gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
+    // Unbind it before the ship is drawn into the same texture.
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, null);
 
     if (ship) ship.draw(target, setSurfaceUniforms);
     gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
