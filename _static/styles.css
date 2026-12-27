@@ -40,9 +40,9 @@
   --leading-body: 1.6;
   --leading-tight: 1.15;
 
-  /* The hero text sits above a line 39.4309% of the canvas height from its
-     bottom edge. JavaScript replaces this fallback with the exact pixel
-     position. */
+  /* The rendered horizon sits 39.4309% of the canvas height above its bottom
+     edge, and the hero text sits just above it. JavaScript replaces this
+     fallback with the exact pixel position. */
   --hero-anchor-from-bottom: 39.4309vh;
   --hero-anchor-gap: 2.5rem;
 
@@ -497,7 +497,7 @@ body:not(.theme-night):has(.content-page) .top-nav.has-overlap-backdrop .nav-lin
 .home-hero-text {
   position: absolute;
   inset-inline: var(--frame-inline);
-  /* Anchor the text's lower edge above a fixed line. As translations or
+  /* Anchor the text's lower edge above the WebGL horizon. As translations or
      type sizes change, the text grows upward without changing this distance. */
   bottom: calc(var(--hero-anchor-from-bottom) + var(--hero-anchor-gap));
   margin: 0;

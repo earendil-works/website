@@ -1541,8 +1541,9 @@ function easeInOut(t) {
   return t * t * (3.0 - 2.0 * t);
 }
 
-// The hero text is anchored to this line, as a fraction of the canvas height
-// from its bottom edge. It is where the horizon of an earlier scene was.
+// The horizon sits on this line, as a fraction of the canvas height from its
+// bottom edge, and the hero text is anchored just above it. The camera tilt is
+// derived from it, so the text and the rendered horizon cannot drift apart.
 const HERO_ANCHOR_FROM_BOTTOM = 0.394309;
 
 let lastHeroAnchorFromBottom = null;
@@ -1676,10 +1677,16 @@ function revealPage() {
 // water sideways as well as up and gives the short, pointed crests that a plain
 // height field cannot have.
 
-// The camera looks down onto the water with a long lens; no horizon is visible.
-const OCEAN_CAMERA_TILT = -0.42;
-const OCEAN_CAMERA_DEPTH = 4.6;
-const OCEAN_CAMERA_HEIGHT = 135;
+// The camera looks out over the water to the horizon, which lands exactly on
+// HERO_ANCHOR_FROM_BOTTOM. A positive tilt looks up.
+const OCEAN_CAMERA_DEPTH = 2.2;
+const OCEAN_CAMERA_TILT = Math.atan((1 - 2 * HERO_ANCHOR_FROM_BOTTOM) / OCEAN_CAMERA_DEPTH);
+const OCEAN_CAMERA_HEIGHT = 16;
+// The mesh stops this far (in radians) below the horizon. Beyond it the water
+// has faded into the sky anyway.
+const OCEAN_HORIZON_GAP = 0.0015;
+// Distance over which the water fades into the haze on the horizon.
+const OCEAN_FOG_DISTANCE = 1400;
 
 // Wave time runs slower than the clock, which makes the swell feel heavy.
 const OCEAN_TIME_SCALE = 0.7;
@@ -1718,7 +1725,7 @@ function getOceanView(aspect) {
   return {
     height,
     bottom: -OCEAN_CAMERA_DEPTH * Math.tan(bottomAngle + OCEAN_CAMERA_TILT),
-    top: 1.2,
+    top: -OCEAN_CAMERA_DEPTH * Math.tan(OCEAN_HORIZON_GAP + OCEAN_CAMERA_TILT),
     overscan: 1.02 + crest * OCEAN_CHOP / halfWidth
   };
 }
@@ -1822,12 +1829,22 @@ const GLSL_CAMERA = `
   const float TILT_COS = ${glslFloat(Math.cos(OCEAN_CAMERA_TILT))};
   const float TILT_SIN = ${glslFloat(Math.sin(OCEAN_CAMERA_TILT))};
   const float CHOP = ${glslFloat(OCEAN_CHOP)};
+  const float FOG_DISTANCE = ${glslFloat(OCEAN_FOG_DISTANCE)};
   const vec3 TILES = vec3(${OCEAN_TILES.map(glslFloat).join(', ')});
   const vec3 MAP_SIZES = vec3(${OCEAN_MAP_SIZES.map(glslFloat).join(', ')});
 
   vec3 rayFor(vec2 ndc) {
     vec3 p = vec3(ndc.x * u_resolution.x / u_resolution.y, ndc.y, DEPTH);
     return normalize(vec3(p.x, TILT_COS * p.y + TILT_SIN * p.z, TILT_COS * p.z - TILT_SIN * p.y));
+  }
+
+  // Overcast and brightest at the horizon by day, a faint glow on the horizon
+  // under a dark sky at night. The water fades into skyColor(0.0) far out.
+  vec3 skyColor(float y, float night) {
+    float h = max(y, 0.0);
+    vec3 day = mix(vec3(0.86, 0.858, 0.842), vec3(0.75, 0.752, 0.745), smoothstep(0.0, 0.45, h));
+    vec3 dark = mix(vec3(0.15, 0.155, 0.17), vec3(0.055, 0.06, 0.075), smoothstep(0.0, 0.3, h));
+    return mix(day, dark, night);
   }
 
   // Rings from clicks on the water: (x, z, birth time, amplitude).
@@ -1878,7 +1895,7 @@ const WATER_VERTEX_SHADER = `
     vec3 world = vec3(p.x + CHOP * d.y, d.x - u_cameraHeight, p.y + CHOP * d.z);
     vec3 view = vec3(world.x, TILT_COS * world.y - TILT_SIN * world.z, TILT_SIN * world.y + TILT_COS * world.z);
     float near = u_cameraHeight * 0.2;
-    float far = u_cameraHeight * 40.0;
+    float far = u_cameraHeight * 2.0 / ${glslFloat(OCEAN_HORIZON_GAP)};
     v_position = p;
     gl_Position = vec4(
       view.x * DEPTH * u_resolution.y / u_resolution.x,
@@ -1954,15 +1971,23 @@ const WATER_FRAGMENT_SHADER = `
     vec3 dayShadow = mix(vec3(0.385, 0.39, 0.378), vec3(0.56, 0.562, 0.552), lift);
     vec3 day = mix(dayShadow, vec3(0.83, 0.826, 0.805), tone);
     vec3 night = mix(vec3(0.062, 0.064, 0.070), vec3(0.47, 0.475, 0.49), tone);
-    color = vec4(mix(day, night, u_night), 1.0);
+
+    // Distant water fades into the haze, so it meets the sky without a seam.
+    float dist = length(vec3(v_position.x, u_cameraHeight, v_position.y));
+    float fog = 1.0 - exp(-dist / FOG_DISTANCE);
+    // Written premultiplied: the composite pass shows the sky where alpha is 0.
+    color = vec4(mix(mix(day, night, u_night), skyColor(0.0, u_night), fog), 1.0);
   }
 `;
 
+// The sky is drawn here at full resolution so the stars stay crisp, behind the
+// water that was rendered below full resolution.
 const COMPOSITE_FRAGMENT_SHADER = `
+  ${GLSL_CAMERA}
   uniform sampler2D u_water;
-  uniform vec2 u_resolution;
   uniform float u_night;
   uniform float u_grainSeed;
+  uniform float u_time;
   out vec4 color;
 
   float hash(vec2 p) {
@@ -1971,10 +1996,32 @@ const COMPOSITE_FRAGMENT_SHADER = `
     return fract((q.x + q.y) * q.z);
   }
 
+  // A sparse grid of sub-pixel stars that twinkle slowly. Stars never reach a
+  // neighbouring cell, so only the cell containing this pixel is evaluated.
+  float stars(vec2 uv) {
+    vec2 grid = vec2(40.0, 30.0);
+    vec2 cell = floor(uv * grid);
+    if (hash(cell) > 0.8) return 0.0;
+    vec2 center = (cell + vec2(hash(cell + 0.1), hash(cell + 0.2))) / grid;
+    float d = length((uv - center) * u_resolution);
+    float size = 0.25 + hash(cell + 0.3) * 0.45;
+    if (d >= size) return 0.0;
+    float amount = mix(0.1, 0.35, hash(cell + 0.7));
+    float flicker = 1.0 + amount * sin(u_time * (0.2 + 0.3 * hash(cell + 0.5)) + 6.28318 * hash(cell + 0.4));
+    return smoothstep(size, size * 0.2, d) * flicker * mix(0.6, 1.4, hash(cell + 0.6));
+  }
+
   void main() {
+    vec2 uv = gl_FragCoord.xy / u_resolution;
+    vec3 ray = rayFor(uv * 2.0 - 1.0);
+    vec3 sky = skyColor(ray.y, u_night);
+    if (u_night > 0.0 && ray.y > 0.0) {
+      sky += vec3(1.0, 0.97, 0.9) * stars(uv) * smoothstep(0.02, 0.12, ray.y) * u_night * 0.8;
+    }
+
     float grain = hash(gl_FragCoord.xy + u_grainSeed) - 0.5;
-    vec3 water = texture(u_water, gl_FragCoord.xy / u_resolution).rgb;
-    color = vec4(water + grain * mix(0.05, 0.03, u_night), 1.0);
+    vec4 water = texture(u_water, uv);
+    color = vec4(sky * (1.0 - water.a) + water.rgb + grain * mix(0.05, 0.03, u_night), 1.0);
   }
 `;
 
@@ -2339,6 +2386,7 @@ function createOcean() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(water.program);
     gl.uniform2f(uniforms.u_resolution, width, height);
@@ -2369,6 +2417,7 @@ function createOcean() {
     gl.uniform2f(uniforms.u_resolution, canvas.width, canvas.height);
     gl.uniform1f(uniforms.u_night, night);
     gl.uniform1f(uniforms.u_grainSeed, grainSeed);
+    gl.uniform1f(uniforms.u_time, rippleTime);
     bindTexture(0, target.texture, uniforms.u_water);
     gl.bindVertexArray(emptyVertexArray);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -2556,11 +2605,12 @@ function screenToWaterHit(clientX, clientY) {
   const view = getOceanView(rect.width / rect.height);
   const x = ((clientX - rect.left) / rect.width * 2 - 1) * rect.width / rect.height;
   const y = 1 - (clientY - rect.top) / rect.height * 2;
-  // Same camera tilt as rayFor() in GLSL. Every ray points down at the water.
+  // Same camera tilt as rayFor() in GLSL. Clicks on the sky miss the water.
   const c = Math.cos(OCEAN_CAMERA_TILT);
   const n = Math.sin(OCEAN_CAMERA_TILT);
   const rayY = c * y + n * OCEAN_CAMERA_DEPTH;
   const rayZ = c * OCEAN_CAMERA_DEPTH - n * y;
+  if (rayY > -0.01) return null;
   const t = -view.height / rayY;
   return { x: x * t, z: rayZ * t };
 }
@@ -2618,6 +2668,7 @@ function updateTextArea(delta) {
 // Ripple on click
 canvas.addEventListener('click', (e) => {
   const hit = screenToWaterHit(e.clientX, e.clientY);
+  if (!hit) return;
   addRipple(hit.x, hit.z, waveTime, 1.2);
 });
 
