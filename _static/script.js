@@ -1712,6 +1712,19 @@ const OCEAN_PEAK_LENGTH = 60;
 const OCEAN_RMS_HEIGHT = 0.022 * OCEAN_PEAK_LENGTH;
 const OCEAN_CHOP = 1.4;
 
+// Where a place on the calm sea appears, from 0 to 1 across and up the screen,
+// and how far it is in front of the camera.
+function projectWater(x, z, cameraHeight, aspect) {
+  const c = Math.cos(OCEAN_CAMERA_TILT);
+  const n = Math.sin(OCEAN_CAMERA_TILT);
+  const depth = c * z - n * cameraHeight;
+  return {
+    x: 0.5 + x * OCEAN_CAMERA_DEPTH / depth / aspect / 2,
+    y: 0.5 - (c * cameraHeight + n * z) * OCEAN_CAMERA_DEPTH / depth / 2,
+    depth
+  };
+}
+
 function getOceanView(aspect) {
   // Narrow screens step back, otherwise a single wave fills a phone.
   const height = OCEAN_CAMERA_HEIGHT * Math.sqrt(Math.max(1, 1.6 / aspect));
@@ -1839,19 +1852,15 @@ const GLSL_CAMERA = `
   // Low over the horizon, behind everything in view.
   const vec3 MOON = normalize(vec3(-0.35, 0.28, 1.0));
 
-  // Screen anchor at the waterline, model scale (zero when absent), heading.
+  // Place on the water, model scale (zero when absent), heading.
   uniform vec4 u_shipPose;
-  // Direction of travel on the screen, and how strong the wake is.
+  // Direction of travel on the water, and how strong the wake is.
   uniform vec3 u_shipCourse;
   vec2 shipHeading() {
     return vec2(cos(u_shipPose.w), sin(u_shipPose.w));
   }
-  vec2 waterAt(vec2 screen) {
-    vec3 ray = rayFor(screen * 2.0 - 1.0);
-    return ray.xz * (u_cameraHeight / -ray.y);
-  }
   vec2 shipCenter() {
-    return waterAt(u_shipPose.xy);
+    return u_shipPose.xy;
   }
 
   vec4 projectWorld(vec3 world) {
@@ -1950,7 +1959,7 @@ const GLSL_CAMERA = `
     // than from where the stern points. Seen this low over the water, a true V
     // of 39 degrees closes up to a line, so spread it sideways.
     vec2 center = shipCenter();
-    vec2 course = normalize(waterAt(u_shipPose.xy + u_shipCourse.xy) - center);
+    vec2 course = u_shipCourse.xy;
     mat2 track = mat2(-course.x, -course.y, -course.y * 0.5, course.x * 0.5);
     vec2 place = (position - center) * track;
     // The sea it runs through bends and breaks up the pattern.
@@ -2953,7 +2962,7 @@ document.addEventListener('click', async (event) => {
   try {
     if (!launchShip) {
       const { createShip } = await import('/static/ship.js');
-      launchShip = createShip(gl, createProgram, GLSL_CAMERA);
+      launchShip = createShip(gl, createProgram, GLSL_CAMERA, projectWater);
     }
     voyage = launchShip(waveTime);
   } catch (error) {

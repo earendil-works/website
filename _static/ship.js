@@ -152,6 +152,9 @@ const LIGHT_SHADER = `
 const POSE_SHADER = `
   uniform sampler2D u_swell;
   uniform sampler2D u_chop;
+  // How much the waves move the ship, and -1 to mirror it with its sail set
+  // on the other side.
+  uniform vec2 u_ride;
   in vec3 position;
   layout(location = 1) in vec3 material;
 
@@ -175,12 +178,12 @@ const POSE_SHADER = `
     vec3 stern = displacement(p - heading * 6.5 * scale);
     vec3 port = displacement(p + beam * 3.0 * scale);
     vec3 starboard = displacement(p - beam * 3.0 * scale);
-    vec3 d = (bow + stern + port + starboard + 2.0 * displacement(p)) / 6.0;
-    vec3 forward = normalize(vec3(heading.x, (bow.x - stern.x) / (13.0 * scale), heading.y));
-    vec3 across = vec3(beam.x, (port.x - starboard.x) / (10.0 * scale), beam.y);
+    vec3 d = (bow + stern + port + starboard + 2.0 * displacement(p)) / 6.0 * u_ride.x;
+    vec3 forward = normalize(vec3(heading.x, u_ride.x * (bow.x - stern.x) / (13.0 * scale), heading.y));
+    vec3 across = vec3(beam.x, u_ride.x * (port.x - starboard.x) / (10.0 * scale), beam.y);
     vec3 up = normalize(cross(across, forward));
     origin = vec3(p.x, -DRAFT * scale, p.y) + d.yxz;
-    return mat3(forward, up, cross(forward, up));
+    return mat3(forward, up, u_ride.y * cross(forward, up));
   }
 
   // Leave the yard and sheets fixed while the wind fills the cloth.
@@ -250,11 +253,12 @@ const VERTEX_SHADER = `
 
 // Supersample only a small patch around the ship so the thin rigging
 // survives even when the ocean is running at reduced resolution.
-const SIZE = 1024;
+const SIZE = 768;
 
 const FRAGMENT_SHADER = `
   uniform float u_night;
   uniform float u_mirror;
+  uniform float u_haze;
   uniform vec4 u_shipRect;
   uniform sampler2D u_waterDepth;
   uniform highp sampler2DShadow u_skyDepth;
@@ -345,6 +349,7 @@ const FRAGMENT_SHADER = `
     // The mirror image is drawn before the water, and is not hidden by it.
     float visible = u_mirror > 0.0 ? 1.0 : unoccluded();
     if (visible <= 0.0) discard;
+    visible *= 1.0 - u_haze;
     vec2 cloth = v_material.yz;
     // Facet normal in model space, turned towards the eye.
     vec3 n = normalize(cross(dFdx(v_local), dFdy(v_local)));
@@ -390,7 +395,7 @@ const FRAGMENT_SHADER = `
   }
 `;
 
-export function createShip(gl, createProgram, camera) {
+export function createShip(gl, createProgram, camera, projectWater) {
   const { program, uniforms } = createProgram(
     camera + LIGHT_SHADER + POSE_SHADER + VERTEX_SHADER, LIGHT_SHADER + FRAGMENT_SHADER);
   const shadow = createProgram(camera + LIGHT_SHADER + POSE_SHADER + DEPTH_VERTEX_SHADER, 'void main() {}');
@@ -462,6 +467,7 @@ export function createShip(gl, createProgram, camera) {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, moonDepth.target);
     gl.useProgram(shadow.program);
     setSurfaceUniforms(shadow.uniforms);
+    gl.uniform2fv(shadow.uniforms.u_ride, ride);
     gl.uniform1i(shadow.uniforms.u_direction, -1);
     gl.bindVertexArray(mesh);
     gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -482,20 +488,26 @@ export function createShip(gl, createProgram, camera) {
   const mirrorRect = new Float32Array(4);
   const pose = new Float32Array(4);
   const course = new Float32Array(3);
+  const ride = new Float32Array(2);
+  let haze = 0;
+  let anchor;
   const ship = { texture, rect, mirrorRect, pose, course, reflect, draw };
 
-  // The reflection and then the ship are drawn into the same texture. The
-  // reflection keeps grey in green and coverage in blue.
-  function frame(water, target, lift) {
-    const { width, height } = water;
-    const span = Math.max(1, Math.round(height * 0.48));
-    const x0 = Math.round(pose[0] * width - span / 2);
-    const y0 = Math.round((pose[1] + lift) * height - span / 2);
-    target.set([x0 / width, y0 / height, span / width, span / height]);
+  // The reflection and then the ship are drawn into the same texture, which
+  // covers just the ship, however far away it is. The reflection keeps grey
+  // in green and coverage in blue.
+  function frame({ width, height }, target, setSurfaceUniforms, side) {
+    const metre = 1.1 / anchor.depth;
+    const span = 42 * pose[2] * metre;
+    const middle = anchor.y + side * 10.5 * pose[2] * metre;
+    target.set([anchor.x - span / 2 * height / width, middle - span / 2, span * height / width, span]);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
     gl.viewport(0, 0, size, size);
     gl.useProgram(program);
+    setSurfaceUniforms(uniforms);
     gl.uniform4fv(uniforms.u_shipRect, target);
+    gl.uniform2fv(uniforms.u_ride, ride);
+    gl.uniform1f(uniforms.u_haze, haze);
     bindMap(7, skyDepth.map, uniforms.u_skyDepth);
     bindMap(8, moonDepth.map, uniforms.u_moonDepth);
     gl.bindVertexArray(mesh);
@@ -522,8 +534,7 @@ export function createShip(gl, createProgram, camera) {
   function reflect(water, setSurfaceUniforms) {
     // This runs first in each frame, so bring the shadows up to date.
     drawMoonDepth(setSurfaceUniforms);
-    frame(water, mirrorRect, -0.0825);
-    setSurfaceUniforms(uniforms);
+    frame(water, mirrorRect, setSurfaceUniforms, -1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.uniform1f(uniforms.u_mirror, 1);
     gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
@@ -531,8 +542,7 @@ export function createShip(gl, createProgram, camera) {
   }
 
   function draw(water, setSurfaceUniforms) {
-    frame(water, rect, 0.0825);
-    setSurfaceUniforms(uniforms);
+    frame(water, rect, setSurfaceUniforms, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     // Waves in front hide the hull, not just everything below an
     // approximate horizontal waterline.
@@ -542,30 +552,61 @@ export function createShip(gl, createProgram, camera) {
     finish(water);
   }
 
+  // Each voyage takes a new course across the view, from either side. Half of
+  // them lead far out, so that the ship is small by the time it leaves.
   return function launch(start) {
-    const duration = 16 + 20 * gl.canvas.width / gl.canvas.height;
+    const from = Math.random() < 0.5 ? -1 : 1;
+    const near = 150 + 50 * Math.random();
+    const far = Math.random() < 0.5 ? 900 + 600 * Math.random() : near * (1.3 + 1.7 * Math.random());
+
+    // The course is a straight line from beyond the edge of the view. Narrow
+    // screens see everything from farther up and away.
+    function chart(aspect, cameraHeight) {
+      const zoom = cameraHeight / 16;
+      const scale = Math.min(cameraHeight, 26) / 12.7;
+      const z0 = near * zoom;
+      const z1 = far * zoom;
+      const edge = (z) => aspect * z / 2.2 + 20 * scale;
+      const x0 = from * edge(z0);
+      const x1 = -from * edge(z1);
+      return { scale, z0, z1, x0, x1, length: Math.hypot(x1 - x0, z1 - z0) };
+    }
+
+    let duration = 0;
     return function sail({ width, height }, cameraHeight, time) {
-      // Enter from beyond the left edge and recede towards the horizon.
+      const aspect = width / height;
+      const { scale, z0, z1, x0, x1, length } = chart(aspect, cameraHeight);
+      // Distance grows by the same factor each second, so that the ship gets
+      // smaller at a steady rate. It starts out at about 7 metres per second.
+      const growth = Math.log(z1 / z0);
+      duration ||= Math.min(90, Math.max(25, length / (z1 - z0) * z0 * growth / 7 / Math.sqrt(cameraHeight / 16)));
       // Keep time with the swell, including its reduced-motion setting.
       const progress = (time - start) / duration;
       if (progress >= 1) return null;
-      const aspect = width / height;
-      // The sail projects farther past the mast at wide viewing angles.
-      const entry = Math.min(0.24, 0.135 + 0.035 * aspect);
-      const distance = (aspect + entry + 0.195) / aspect;
-      const x = -entry / aspect + distance * progress;
-      pose[0] = x;
-      pose[1] = 0.286 + 0.03 * progress;
-      // In metres the hull is about 26 long, like the larger Viking ships.
-      // Much smaller and it would not carry full sail in a sea like this.
-      pose[2] = Math.min(cameraHeight, 26) / 12.7;
-      pose[3] = 0.64 - 0.75 * Math.atan((x - 0.5) * aspect / 1.1);
-      course[0] = 0.1 * distance;
-      course[1] = 0.1 * 0.03;
+      const z = z0 * Math.exp(growth * progress);
+      const x = x0 + (x1 - x0) * (z - z0) / (z1 - z0);
+      anchor = projectWater(x, z, cameraHeight, aspect);
+
+      course[0] = (x1 - x0) / length;
+      course[1] = (z1 - z0) / length;
       // The wake is still in view when the ship has left. Let it settle
       // before both are gone.
       const settled = Math.max(0, (progress - 0.92) / 0.08);
       course[2] = 1 - settled * settled * (3 - 2 * settled);
+
+      pose[0] = x;
+      pose[1] = z;
+      // In metres the hull is about 26 long, like the larger Viking ships.
+      // Much smaller and it would not carry full sail in a sea like this.
+      pose[2] = scale;
+      // Crossing the view, the ship points a little away from us, which shows
+      // more of the sail than its edge.
+      pose[3] = Math.atan2(course[1], course[0]) + 0.4 * course[0];
+
+      // Far out the ship covers ground too quickly to follow every wave.
+      ride[0] = z0 / z;
+      ride[1] = -from;
+      haze = 1 - Math.exp(-z / (9000 * cameraHeight / 16));
       return ship;
     };
   };
