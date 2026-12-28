@@ -1841,12 +1841,17 @@ const GLSL_CAMERA = `
 
   // Screen anchor at the waterline, model scale (zero when absent), heading.
   uniform vec4 u_shipPose;
+  // Direction of travel on the screen, and how strong the wake is.
+  uniform vec3 u_shipCourse;
   vec2 shipHeading() {
     return vec2(cos(u_shipPose.w), sin(u_shipPose.w));
   }
-  vec2 shipCenter() {
-    vec3 ray = rayFor(u_shipPose.xy * 2.0 - 1.0);
+  vec2 waterAt(vec2 screen) {
+    vec3 ray = rayFor(screen * 2.0 - 1.0);
     return ray.xz * (u_cameraHeight / -ray.y);
+  }
+  vec2 shipCenter() {
+    return waterAt(u_shipPose.xy);
   }
 
   vec4 projectWorld(vec3 world) {
@@ -1891,6 +1896,73 @@ const GLSL_CAMERA = `
     }
     return sum;
   }
+
+  // What the ship adds to the sea, in the same terms as the simulated waves,
+  // so that both take the same shape and catch the same light.
+  struct Wake {
+    float height;
+    vec2 slope;
+    vec2 shift; // sideways, which sharpens the crests
+    vec3 stretch; // derivatives of the shift: xx, zz, xz
+  };
+
+  // The V of waves behind a point moving over deep water, after Kelvin. At
+  // each place two wave trains are left standing: one running after the ship,
+  // and shorter ones that fan out to the sides. Place is measured behind the
+  // point and to its side, and track turns it back into the world. Waves are
+  // averaged over a footprint given by two vectors on the water.
+  const float WAKE_FREQUENCY = 0.4;
+  const float WAKE_STEEPNESS = 0.6;
+  void addWake(inout Wake wake, vec2 place, mat2 track, vec2 across, vec2 along, float strength, float wobble) {
+    if (place.x <= 0.0) return;
+    float y = max(abs(place.y), 1e-3);
+    float t = y / place.x;
+    float root = sqrt(max(1.0 - 8.0 * t * t, 0.0));
+    // Nothing escapes the V, apart from a soft edge.
+    float outside = max(y - 0.3536 * place.x, 0.0);
+    strength *= exp(-0.8 * outside * outside) * smoothstep(0.0, 4.0, place.x)
+      * inversesqrt(1.0 + 0.04 * place.x) * (1.0 - smoothstep(30.0, 110.0, place.x));
+    for (int i = 0; i < 2; i++) {
+      float slant = i == 0 ? 2.0 * t / (1.0 + root) : (1.0 + root) / (4.0 * t);
+      // Past the edge of the V keep the angle of the waves along the edge.
+      slant = outside > 0.0 ? 0.7071 : slant;
+      vec2 k = WAKE_FREQUENCY * sqrt(1.0 + slant * slant) * vec2(1.0, -slant);
+      float phase = dot(k, vec2(place.x, y)) + (i == 0 ? 0.785 : -0.785) + wobble;
+      k.y *= place.y < 0.0 ? -1.0 : 1.0;
+      k = track * k;
+      float number = length(k);
+      vec2 blur = vec2(dot(k, across), dot(k, along));
+      // Like in the open sea, long waves are higher but none are much steeper.
+      float height = strength * WAKE_STEEPNESS / (number + 0.2) * exp(-0.03 * number * number - 0.18 * dot(blur, blur));
+      float crest = height * cos(phase);
+      float face = -height * sin(phase);
+      wake.height += crest;
+      wake.slope += face * k;
+      wake.shift += face * k / number;
+      wake.stretch -= crest * vec3(k * k, k.x * k.y) / number;
+    }
+  }
+
+  Wake shipWake(vec2 position, vec2 across, vec2 along) {
+    Wake wake = Wake(0.0, vec2(0.0), vec2(0.0), vec3(0.0));
+    if (u_shipCourse.z <= 0.0) return wake;
+    // The ship makes some leeway, so its wake trails along its course rather
+    // than from where the stern points. Seen this low over the water, a true V
+    // of 39 degrees closes up to a line, so spread it sideways.
+    vec2 center = shipCenter();
+    vec2 course = normalize(waterAt(u_shipPose.xy + u_shipCourse.xy) - center);
+    mat2 track = mat2(-course.x, -course.y, -course.y * 0.5, course.x * 0.5);
+    vec2 place = (position - center) * track;
+    // The sea it runs through bends and breaks up the pattern.
+    vec2 q = position * 0.17;
+    float a = sin(q.x + 1.7 * q.y + 0.6 * u_rippleTime);
+    float b = sin(2.3 * q.x - 1.1 * q.y - 0.8 * u_rippleTime);
+    float strength = u_shipCourse.z * (0.75 + 0.3 * a + 0.3 * b);
+    // Bow and stern each start a wave.
+    addWake(wake, place + vec2(8.0 * u_shipPose.z, 0.0), track, across, along, strength, 0.7 * b);
+    addWake(wake, place - vec2(5.0 * u_shipPose.z, 0.0), track, across, along, -0.7 * strength, 0.7 * a);
+    return wake;
+  }
 `;
 
 const WATER_VERTEX_SHADER = `
@@ -1914,7 +1986,8 @@ const WATER_VERTEX_SHADER = `
     float along = (u_extent.y - u_extent.x) / DEPTH * t / u_grid.y / -ray.y;
     vec3 lod = max(log2(sqrt(across * along) * MAP_SIZES / TILES), 0.0);
     vec3 d = textureLod(u_swell, p / TILES.x, lod.x).xyz + textureLod(u_chop, p / TILES.y, lod.y).xyz;
-    d.x += ripples(p).z;
+    Wake wake = shipWake(p, vec2(across, 0.0), vec2(0.0, along));
+    d += vec3(ripples(p).z + wake.height, wake.shift);
 
     v_position = p;
     gl_Position = projectWorld(vec3(p.x + CHOP * d.y, d.x, p.y + CHOP * d.z));
@@ -1983,7 +2056,9 @@ const WATER_FRAGMENT_SHADER = `
     vec4 slopes = textureGrad(u_swellSlopes, v_position / TILES.x, dx / TILES.x, dy / TILES.x) +
       textureGrad(u_chopSlopes, v_position / TILES.y, dx / TILES.y, dy / TILES.y);
     slopes.xy += texture(u_rippleSlopes, v_position / TILES.z).xy + ripples(v_position).xy;
-    float twist = CHOP * (texture(u_swell, v_position / TILES.x).w + texture(u_chop, v_position / TILES.y).w);
+    Wake wake = shipWake(v_position, dx, dy);
+    slopes += vec4(wake.slope, wake.stretch.xy);
+    float twist = CHOP * (texture(u_swell, v_position / TILES.x).w + texture(u_chop, v_position / TILES.y).w + wake.stretch.z);
     vec3 tx = vec3(max(1.0 + CHOP * slopes.z, 0.15), slopes.x, twist);
     vec3 tz = vec3(twist, slopes.y, max(1.0 + CHOP * slopes.w, 0.15));
     vec3 normal = normalize(cross(tz, tx));
@@ -2025,16 +2100,6 @@ const WATER_FRAGMENT_SHADER = `
     vec3 day = mix(dayShadow, vec3(0.83, 0.826, 0.805), tone);
     vec3 night = mix(vec3(0.062, 0.064, 0.070), vec3(0.47, 0.475, 0.49), tone);
     vec3 water = mix(day, night, u_night);
-    if (u_shipPose.z > 0.0) {
-      vec2 offset = (v_position - shipCenter()) / u_shipPose.z;
-      vec2 heading = shipHeading();
-      float along = dot(offset, heading);
-      float side = abs(dot(offset, vec2(-heading.y, heading.x)));
-      float wake = side - 0.25 * (11.0 - along) - normal.x * 2.0;
-      float foam = exp(-wake * wake * 0.7) * smoothstep(-44.0, -8.0, along)
-        * (1.0 - smoothstep(0.0, 11.0, along)) * smoothstep(-0.2, 0.2, normal.z);
-      water += 0.15 * foam;
-    }
     // Preserve the wave slope to break up the reflection in the composite.
     color = vec4(water, normal.z * 0.5 + 0.5);
   }
@@ -2481,6 +2546,7 @@ function createOcean() {
     if (waterTarget) {
       gl.deleteTexture(waterTarget.texture);
       gl.deleteTexture(waterTarget.depth);
+      releaseMultisampledWater(waterTarget);
       gl.deleteFramebuffer(waterTarget.framebuffer);
     }
     const texture = gl.createTexture();
@@ -2502,8 +2568,36 @@ function createOcean() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
-    waterTarget = { texture, depth, framebuffer, width, height };
+    waterTarget = { texture, depth, framebuffer, width, height, multisampled: null };
     return waterTarget;
+  }
+
+  // Next to the ship and its wake the edges of the waves are easy to see, so
+  // they are antialiased while it is out.
+  function getMultisampledWater(target) {
+    if (!target.multisampled) {
+      const framebuffer = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      const buffers = [
+        [gl.COLOR_ATTACHMENT0, gl.RGBA8],
+        [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24]
+      ].map(([attachment, format]) => {
+        const buffer = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, format, target.width, target.height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
+        return buffer;
+      });
+      target.multisampled = { framebuffer, buffers };
+    }
+    return target.multisampled.framebuffer;
+  }
+
+  function releaseMultisampledWater(target) {
+    if (!target.multisampled) return;
+    gl.deleteFramebuffer(target.multisampled.framebuffer);
+    target.multisampled.buffers.forEach((buffer) => gl.deleteRenderbuffer(buffer));
+    target.multisampled = null;
   }
 
   function draw({ scale, night, grainSeed, rippleTime }) {
@@ -2524,6 +2618,7 @@ function createOcean() {
       gl.uniform1f(locations.u_cameraHeight, view.height);
       gl.uniform1f(locations.u_night, night);
       gl.uniform4fv(locations.u_shipPose, pose);
+      gl.uniform3fv(locations.u_shipCourse, ship ? ship.course : NO_COURSE);
       gl.uniform4fv(locations.u_ripples, rings);
       gl.uniform1i(locations.u_rippleCount, ripples.length);
       gl.uniform1f(locations.u_rippleTime, rippleTime);
@@ -2533,7 +2628,9 @@ function createOcean() {
 
     // The water reflects the ship, so its mirror image comes first.
     if (ship) ship.reflect(target, setSurfaceUniforms);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    else releaseMultisampledWater(target);
+    const waterFramebuffer = ship ? getMultisampledWater(target) : target.framebuffer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, waterFramebuffer);
     gl.viewport(0, 0, width, height);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -2557,7 +2654,13 @@ function createOcean() {
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, null);
 
-    if (ship) ship.draw(target, setSurfaceUniforms);
+    if (ship) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, waterFramebuffer);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.framebuffer);
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height,
+        gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      ship.draw(target, setSurfaceUniforms);
+    }
     gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
 
     uniforms = composite.uniforms;
@@ -2836,6 +2939,7 @@ function updateTextArea(delta) {
 // Eight taps anywhere on the page, including the frame over the canvas.
 // Don't load the model or allocate its render target until the first voyage.
 const NO_SHIP = new Float32Array(4);
+const NO_COURSE = new Float32Array(3);
 let launchShip = null;
 let voyage = null;
 let tapCount = 0;
