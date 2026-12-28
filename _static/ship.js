@@ -395,10 +395,14 @@ const FRAGMENT_SHADER = `
   }
 `;
 
-export function createShip(gl, createProgram, camera, projectWater) {
-  const { program, uniforms } = createProgram(
-    camera + LIGHT_SHADER + POSE_SHADER + VERTEX_SHADER, LIGHT_SHADER + FRAGMENT_SHADER);
-  const shadow = createProgram(camera + LIGHT_SHADER + POSE_SHADER + DEPTH_VERTEX_SHADER, 'void main() {}');
+// Takes several frames, so that the sea keeps moving in the meantime. Other
+// drawing happens in between, so no GL state survives a wait.
+export async function createShip(gl, createProgram, catchUp, camera, projectWater) {
+  const [{ program, uniforms }, shadow] = await Promise.all([
+    createProgram(camera + LIGHT_SHADER + POSE_SHADER + VERTEX_SHADER, LIGHT_SHADER + FRAGMENT_SHADER),
+    createProgram(camera + LIGHT_SHADER + POSE_SHADER + DEPTH_VERTEX_SHADER, 'void main() {}')
+  ]);
+  await catchUp();
   const { vertices, hullEnd, sail, sailEnd } = buildShip();
   const vertexCount = vertices.length / 6;
   const mesh = gl.createVertexArray();
@@ -451,6 +455,9 @@ export function createShip(gl, createProgram, camera, projectWater) {
   // The ship is rigid as far as the sky is concerned, so its occlusion maps
   // are drawn once. Spars are too thin to matter here.
   const skyDepth = createDepthMap(SKY_TILES * SKY_TILE_SIZE, SKY_TILES * SKY_TILE_SIZE);
+  await catchUp();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, skyDepth.target);
+  gl.bindVertexArray(mesh);
   gl.useProgram(shadow.program);
   gl.enable(gl.DEPTH_TEST);
   gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -483,6 +490,20 @@ export function createShip(gl, createProgram, camera, projectWater) {
     gl.bindTexture(gl.TEXTURE_2D, map);
     gl.uniform1i(location, unit);
   }
+
+  // The GPU prepares a program when it first draws with it, which takes a
+  // moment. Get that over with now, with a single triangle.
+  await catchUp();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(program);
+  bindMap(7, skyDepth.map, uniforms.u_skyDepth);
+  bindMap(8, moonDepth.map, uniforms.u_moonDepth);
+  gl.bindVertexArray(mesh);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  bindMap(7, null, uniforms.u_skyDepth);
+  bindMap(8, null, uniforms.u_moonDepth);
+  await catchUp();
 
   const rect = new Float32Array(4);
   const mirrorRect = new Float32Array(4);

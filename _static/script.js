@@ -2326,7 +2326,7 @@ function buildBlendShader(type, outputs) {
 `;
 }
 
-function createProgram(vertexSource, fragmentSource) {
+function linkProgram(vertexSource, fragmentSource) {
   const program = gl.createProgram();
   [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]].forEach(([type, source]) => {
     const shader = gl.createShader(type);
@@ -2336,15 +2336,18 @@ function createProgram(vertexSource, fragmentSource) {
   precision highp sampler2D;
   ${source}`);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      throw new Error(gl.getShaderInfoLog(shader) || 'Shader compilation failed');
-    }
     gl.attachShader(program, shader);
   });
   gl.bindAttribLocation(program, 0, 'position');
   gl.linkProgram(program);
+  return program;
+}
+
+// Asking for the result waits for the compiler.
+function finishProgram(program) {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(program) || 'Program linking failed');
+    const logs = gl.getAttachedShaders(program).map((shader) => gl.getShaderInfoLog(shader));
+    throw new Error([...logs, gl.getProgramInfoLog(program)].filter(Boolean).join('\n') || 'Program linking failed');
   }
   const uniforms = {};
   const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
@@ -2353,6 +2356,31 @@ function createProgram(vertexSource, fragmentSource) {
     uniforms[name.replace('[0]', '')] = gl.getUniformLocation(program, name);
   }
   return { program, uniforms };
+}
+
+function createProgram(vertexSource, fragmentSource) {
+  return finishProgram(linkProgram(vertexSource, fragmentSource));
+}
+
+function nextFrame() {
+  return new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+// Lets the GPU get over a slow step before the next one, so that the frames
+// it drops do not add up to a visible stop.
+async function catchUp() {
+  for (let i = 0; i < 6; i++) await nextFrame();
+}
+
+// Compiles without holding up the animation, where the browser can tell when
+// it is done.
+async function createProgramInBackground(vertexSource, fragmentSource) {
+  const program = linkProgram(vertexSource, fragmentSource);
+  const parallel = gl.getExtension('KHR_parallel_shader_compile');
+  while (parallel && !gl.isContextLost() && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) {
+    await nextFrame();
+  }
+  return finishProgram(program);
 }
 
 function bindTexture(unit, texture, location) {
@@ -2609,7 +2637,7 @@ function createOcean() {
     target.multisampled = null;
   }
 
-  function draw({ scale, night, grainSeed, rippleTime }) {
+  function draw({ scale, night, grainSeed, rippleTime, antialias }) {
     const width = Math.max(1, Math.round(canvas.width * scale));
     const height = Math.max(1, Math.round(canvas.height * scale));
     const target = getWaterTarget(width, height);
@@ -2637,8 +2665,9 @@ function createOcean() {
 
     // The water reflects the ship, so its mirror image comes first.
     if (ship) ship.reflect(target, setSurfaceUniforms);
-    else releaseMultisampledWater(target);
-    const waterFramebuffer = ship ? getMultisampledWater(target) : target.framebuffer;
+    const multisampled = ship || antialias;
+    if (!multisampled) releaseMultisampledWater(target);
+    const waterFramebuffer = multisampled ? getMultisampledWater(target) : target.framebuffer;
     gl.bindFramebuffer(gl.FRAMEBUFFER, waterFramebuffer);
     gl.viewport(0, 0, width, height);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -2663,13 +2692,14 @@ function createOcean() {
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, null);
 
-    if (ship) {
+    if (multisampled) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, waterFramebuffer);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.framebuffer);
       gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height,
         gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-      ship.draw(target, setSurfaceUniforms);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     }
+    if (ship) ship.draw(target, setSurfaceUniforms);
     gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
 
     uniforms = composite.uniforms;
@@ -2815,7 +2845,8 @@ function updateAmbientMotionClocks(time, contentPage) {
     return;
   }
 
-  const delta = Math.max(0, (time - lastAmbientMotionTime) * 0.001);
+  // After a hiccup carry on from where the waves were instead of skipping.
+  const delta = Math.min(0.1, Math.max(0, (time - lastAmbientMotionTime) * 0.001));
   if (reduced !== ambientMotionIsReduced) {
     ambientMotionIsReduced = reduced;
     ambientSpeedTransitionElapsed = 0;
@@ -2951,6 +2982,7 @@ const NO_SHIP = new Float32Array(4);
 const NO_COURSE = new Float32Array(3);
 let launchShip = null;
 let voyage = null;
+let antialiasWater = false;
 let tapCount = 0;
 let lastTap = 0;
 document.addEventListener('click', async (event) => {
@@ -2962,12 +2994,17 @@ document.addEventListener('click', async (event) => {
   try {
     if (!launchShip) {
       const { createShip } = await import('/static/ship.js');
-      launchShip = createShip(gl, createProgram, GLSL_CAMERA, projectWater);
+      launchShip = await createShip(gl, createProgramInBackground, catchUp, GLSL_CAMERA, projectWater);
+      // The first use of a program in a new way takes the GPU a moment, so
+      // let the water switch over before the ship arrives.
+      antialiasWater = true;
+      await catchUp();
     }
     voyage = launchShip(waveTime);
   } catch (error) {
     console.warn('Unable to launch the ship.', error);
   }
+  antialiasWater = false;
   tapCount = 0;
 });
 
@@ -3027,7 +3064,8 @@ function render(time) {
     night: updateNightBlend(time),
     // New grain about eight times a second.
     grainSeed: Math.floor(grainTime * 8.4) % 512 * 17,
-    rippleTime: waveTime
+    rippleTime: waveTime,
+    antialias: antialiasWater
   });
   markShaderReady();
   requestAnimationFrame(render);
