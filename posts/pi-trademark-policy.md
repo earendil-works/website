@@ -286,7 +286,7 @@ However, hosted or managed offerings create a higher risk of confusion because u
 
 ## Logos and Visual Marks
 
-The Pi logos and visual marks may be used to refer to Pi, but they should not be used in a way that makes an independent project look official. The Pi logo is a stylized, geometric design of the pixelated letters P and I. Earendil publishes the official logo files and brand guide at \[URL to be added\].
+The Pi logos and visual marks may be used to refer to Pi, but they should not be used in a way that makes an independent project look official. The Pi logo is a stylized, geometric design of the pixelated letters P and I. Earendil publishes the official logo files and brand guide at [elanor.earendil.com/brand](https://elanor.earendil.com/brand/).
 
 Unless a separate logo license or brand guide says otherwise:
 
@@ -325,7 +325,7 @@ Informal discussion, chat, email, issue comments, and social media posts do not 
 
 ## Requests for Permission
 
-If your intended use requires permission, or if you are unsure, contact Earendil at \[permissions email address to be added\] with enough information to evaluate the request:
+If your intended use requires permission, or if you are unsure, contact Earendil at [brand@earendil.com](mailto:brand@earendil.com) with enough information to evaluate the request:
 
 - who you are and how to contact you;
 - the proposed name, logo, domain, product, service, event, or use;
@@ -341,7 +341,7 @@ Earendil will try to be practical and community-friendly. Permission must be in 
 
 Earendil may ask you to change or stop a use of the Pi Trademarks if the use violates this policy, creates confusion, damages goodwill, or exposes Earendil or Pi users to risk. Earendil may also update this policy over time. Earendil may take any action available to it under applicable law to protect the Pi Trademarks. A decision not to act against a particular use does not waive Earendil’s rights and does not give anyone permission to continue or repeat that use.
 
-If you see a potentially confusing or harmful use of the Pi Trademarks, please report it to Earendil at \[reporting email address to be added\] rather than approaching the user directly. Earendil will evaluate the situation and decide what action, if any, is appropriate.
+If you see a potentially confusing or harmful use of the Pi Trademarks, please report it to Earendil at [legal@earendil.com](mailto:legal@earendil.com) rather than approaching the user directly. Earendil will evaluate the situation and decide what action, if any, is appropriate.
 
 ## Reservation of Rights
 
