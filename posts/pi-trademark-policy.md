@@ -3,7 +3,7 @@ title: Pi Trademark Policy
 description: How you may use the Pi name and logo when you write about, extend, package, or build on Pi.
 template: updates
 aria_label: Earendil posts
-from: Earendil <rfc@earendil.com>
+from: Earendil <legal@earendil.com>
 to: You
 date: Wed, 30 Dec 2026 12:00:00 -0500
 subject: Pi Trademark Policy
